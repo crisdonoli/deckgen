@@ -14,27 +14,186 @@ from config import DATA_DIR, WORKSPACES_DIR
 from core.asset_paths import frame_url
 from core.card_layouts import get_template_layout
 from core.frame_resolver import _infer_template_name, build_recipe
-from core.workspace import atomic_write_json, load_project_from_dir, save_project_state
+from core.workspace import atomic_write_json, ensure_workspace_subdirs, load_project_from_dir, save_project_state
 
 CACHE_DIR = os.path.join(DATA_DIR, "cache", "scryfall")
+CARD_JSON_CACHE_DIR = os.path.join(CACHE_DIR, "cards_json")
 PROJECTS_DIR = WORKSPACES_DIR
 USER_AGENT = "DeckGenStudio/2.0 (https://github.com/cridonoso/deckgen)"
 _TIMEOUT = 20.0
-_MIN_INTERVAL = 0.11
+_MIN_INTERVAL = 0.14
+_MAX_429_RETRIES = 4
 _RATE_LOCK = threading.Lock()
 _LAST_SCRYFALL_TS = 0.0
+_COOLDOWN_UNTIL = 0.0
+_HTTP_CLIENT: httpx.Client | None = None
+_CLIENT_LOCK = threading.Lock()
+_MISSING_SET_SYMBOLS: set[str] = set()
 _SCRYFALL_ID_RE = re.compile(r"[0-9a-fA-F-]{36}")
 _CARD_URL_RE = re.compile(r"scryfall\.com/(?:card|cards)/([^/]+)/([^/?#]+)")
+
+_BASIC_LAND_ALIASES = {
+    # Plains
+    "plain": "Plains",
+    "plains": "Plains",
+    "basic plain": "Plains",
+    "basic plains": "Plains",
+    "basic land plain": "Plains",
+    "basic land plains": "Plains",
+    "llanura": "Plains",
+    "llanuras": "Plains",
+    "llanura basica": "Plains",
+    "llanuras basicas": "Plains",
+    # Island
+    "island": "Island",
+    "islands": "Island",
+    "basic island": "Island",
+    "basic islands": "Island",
+    "basic land island": "Island",
+    "basic land islands": "Island",
+    "isla": "Island",
+    "islas": "Island",
+    "isla basica": "Island",
+    "islas basicas": "Island",
+    # Swamp (including common "swap"/"swaps" typo)
+    "swamp": "Swamp",
+    "swamps": "Swamp",
+    "swap": "Swamp",
+    "swaps": "Swamp",
+    "basic swamp": "Swamp",
+    "basic swamps": "Swamp",
+    "basic land swamp": "Swamp",
+    "basic land swamps": "Swamp",
+    "pantano": "Swamp",
+    "pantanos": "Swamp",
+    "pantano basico": "Swamp",
+    "pantanos basicos": "Swamp",
+    # Mountain
+    "mountain": "Mountain",
+    "mountains": "Mountain",
+    "basic mountain": "Mountain",
+    "basic mountains": "Mountain",
+    "basic land mountain": "Mountain",
+    "basic land mountains": "Mountain",
+    "montana": "Mountain",
+    "montanas": "Mountain",
+    "montaña": "Mountain",
+    "montañas": "Mountain",
+    "montana basica": "Mountain",
+    "montanas basicas": "Mountain",
+    "montaña basica": "Mountain",
+    "montañas basicas": "Mountain",
+    # Forest
+    "forest": "Forest",
+    "forests": "Forest",
+    "basic forest": "Forest",
+    "basic forests": "Forest",
+    "basic land forest": "Forest",
+    "basic land forests": "Forest",
+    "bosque": "Forest",
+    "bosques": "Forest",
+    "bosque basico": "Forest",
+    "bosques basicos": "Forest",
+    # Wastes
+    "waste": "Wastes",
+    "wastes": "Wastes",
+    "basic waste": "Wastes",
+    "basic wastes": "Wastes",
+    "basic land waste": "Wastes",
+    "basic land wastes": "Wastes",
+    "yermo": "Wastes",
+    "yermos": "Wastes",
+    # Snow-Covered Basic Lands
+    "snow covered plain": "Snow-Covered Plains",
+    "snow covered plains": "Snow-Covered Plains",
+    "snow plain": "Snow-Covered Plains",
+    "snow plains": "Snow-Covered Plains",
+    "llanura nevada": "Snow-Covered Plains",
+    "llanuras nevadas": "Snow-Covered Plains",
+    "snow covered island": "Snow-Covered Island",
+    "snow covered islands": "Snow-Covered Island",
+    "snow island": "Snow-Covered Island",
+    "snow islands": "Snow-Covered Island",
+    "isla nevada": "Snow-Covered Island",
+    "islas nevadas": "Snow-Covered Island",
+    "snow covered swamp": "Snow-Covered Swamp",
+    "snow covered swamps": "Snow-Covered Swamp",
+    "snow covered swap": "Snow-Covered Swamp",
+    "snow covered swaps": "Snow-Covered Swamp",
+    "snow swamp": "Snow-Covered Swamp",
+    "snow swamps": "Snow-Covered Swamp",
+    "pantano nevado": "Snow-Covered Swamp",
+    "pantanos nevados": "Snow-Covered Swamp",
+    "snow covered mountain": "Snow-Covered Mountain",
+    "snow covered mountains": "Snow-Covered Mountain",
+    "snow mountain": "Snow-Covered Mountain",
+    "snow mountains": "Snow-Covered Mountain",
+    "montana nevada": "Snow-Covered Mountain",
+    "montanas nevadas": "Snow-Covered Mountain",
+    "montaña nevada": "Snow-Covered Mountain",
+    "montañas nevadas": "Snow-Covered Mountain",
+    "snow covered forest": "Snow-Covered Forest",
+    "snow covered forests": "Snow-Covered Forest",
+    "snow forest": "Snow-Covered Forest",
+    "snow forests": "Snow-Covered Forest",
+    "bosque nevado": "Snow-Covered Forest",
+    "bosques nevados": "Snow-Covered Forest",
+    "snow covered waste": "Snow-Covered Wastes",
+    "snow covered wastes": "Snow-Covered Wastes",
+    "snow waste": "Snow-Covered Wastes",
+    "snow wastes": "Snow-Covered Wastes",
+    "yermo nevado": "Snow-Covered Wastes",
+    "yermos nevados": "Snow-Covered Wastes",
+}
+
+
+def normalize_basic_land_name(raw_name: str | None) -> str | None:
+    if not raw_name:
+        return None
+    cleaned = re.sub(r"[-_—]+", " ", str(raw_name).strip().lower())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return _BASIC_LAND_ALIASES.get(cleaned)
+
+
+def _get_http_client() -> httpx.Client:
+    global _HTTP_CLIENT
+    with _CLIENT_LOCK:
+        if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+            _HTTP_CLIENT = httpx.Client(
+                timeout=_TIMEOUT,
+                follow_redirects=True,
+                transport=httpx.HTTPTransport(local_address="0.0.0.0", retries=2),
+            )
+        return _HTTP_CLIENT
 
 
 def _throttle_scryfall() -> None:
     global _LAST_SCRYFALL_TS
     with _RATE_LOCK:
         now = time.monotonic()
-        wait = _MIN_INTERVAL - (now - _LAST_SCRYFALL_TS)
+        target_ts = max(_COOLDOWN_UNTIL, _LAST_SCRYFALL_TS + _MIN_INTERVAL)
+        wait = target_ts - now
         if wait > 0:
             time.sleep(wait)
         _LAST_SCRYFALL_TS = time.monotonic()
+
+
+def _record_scryfall_429(retry_after_header: str | None, attempt: int) -> float:
+    global _COOLDOWN_UNTIL, _LAST_SCRYFALL_TS
+    parsed_wait = 0.0
+    if retry_after_header:
+        try:
+            parsed_wait = float(str(retry_after_header).strip())
+        except ValueError:
+            parsed_wait = 0.0
+    backoff = 1.5 * (2 ** attempt)
+    wait_sec = min(15.0, max(parsed_wait, backoff))
+    with _RATE_LOCK:
+        until = time.monotonic() + wait_sec
+        if until > _COOLDOWN_UNTIL:
+            _COOLDOWN_UNTIL = until
+        _LAST_SCRYFALL_TS = _COOLDOWN_UNTIL
+    return wait_sec
 
 
 class ScryfallError(Exception):
@@ -72,13 +231,26 @@ def download(url: str) -> str:
     if os.path.isfile(target) and os.path.getsize(target) > 0:
         return target
     os.makedirs(CACHE_DIR, exist_ok=True)
-    _throttle_scryfall()
-    with httpx.Client(headers=_headers(json_accept=False), timeout=_TIMEOUT, follow_redirects=True, transport=httpx.HTTPTransport(local_address="0.0.0.0", retries=2)) as client:
-        response = client.get(url)
-    response.raise_for_status()
-    with open(target + ".tmp", "wb") as f:
-        f.write(response.content)
-    os.replace(target + ".tmp", target)
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    is_api_host = host == "api.scryfall.com"
+    client = _get_http_client()
+    last_resp = None
+    for attempt in range(_MAX_429_RETRIES + 1):
+        if is_api_host:
+            _throttle_scryfall()
+        response = client.get(url, headers=_headers(json_accept=False))
+        last_resp = response
+        if response.status_code == 429 and attempt < _MAX_429_RETRIES:
+            wait_sec = _record_scryfall_429(response.headers.get("Retry-After"), attempt)
+            if not is_api_host:
+                time.sleep(wait_sec)
+            continue
+        break
+    last_resp.raise_for_status()
+    tmp_path = f"{target}.{uuid.uuid4().hex[:8]}.tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(last_resp.content)
+    os.replace(tmp_path, target)
     return target
 
 
@@ -87,32 +259,149 @@ def cached(url: str):
     return target if os.path.isfile(target) and os.path.getsize(target) > 0 else None
 
 
+def _norm_lookup_key(name: str | None, set_code: str | None = None) -> str:
+    n = re.sub(r"\s+", " ", str(name or "").strip().lower())
+    s = str(set_code or "").strip().lower()
+    return f"name:{n}|set:{s}"
+
+
+def _card_json_cache_path(raw_key: str) -> str:
+    digest = hashlib.sha1(raw_key.encode("utf-8")).hexdigest()
+    return os.path.join(CARD_JSON_CACHE_DIR, f"{digest}.json")
+
+
+def _read_card_json_cache(raw_key: str) -> dict | None:
+    path = _card_json_cache_path(raw_key)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("object") == "card":
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _write_card_json_cache(card_payload: dict, requested_name: str | None = None, requested_set: str | None = None) -> None:
+    if not isinstance(card_payload, dict) or card_payload.get("object") != "card":
+        return
+    os.makedirs(CARD_JSON_CACHE_DIR, exist_ok=True)
+    keys = set()
+    cid = str(card_payload.get("id") or "").strip().lower()
+    if cid:
+        keys.add(f"id:{cid}")
+    cname = str(card_payload.get("name") or "").strip()
+    cset = str(card_payload.get("set") or "").strip().lower()
+    if cname:
+        keys.add(_norm_lookup_key(cname, ""))
+        if cset:
+            keys.add(_norm_lookup_key(cname, cset))
+        if "//" in cname:
+            front_name = cname.split("//", 1)[0].strip()
+            if front_name:
+                keys.add(_norm_lookup_key(front_name, ""))
+                if cset:
+                    keys.add(_norm_lookup_key(front_name, cset))
+    if requested_name:
+        keys.add(_norm_lookup_key(requested_name, requested_set or ""))
+    for k in keys:
+        try:
+            atomic_write_json(_card_json_cache_path(k), card_payload)
+        except Exception:
+            pass
+
+
+def _request_scryfall_json(method: str, endpoint: str, json_body: dict | None = None) -> httpx.Response:
+    client = _get_http_client()
+    last_resp = None
+    for attempt in range(_MAX_429_RETRIES + 1):
+        _throttle_scryfall()
+        try:
+            if method.upper() == "POST":
+                resp = client.post(endpoint, headers=_headers(), json=json_body)
+            else:
+                resp = client.get(endpoint, headers=_headers())
+        except httpx.HTTPError as exc:
+            if attempt < 2:
+                time.sleep(0.8 * (attempt + 1))
+                continue
+            raise ScryfallError(502, "Scryfall no respondió: %s" % exc.__class__.__name__)
+        last_resp = resp
+        if resp.status_code == 429 and attempt < _MAX_429_RETRIES:
+            _record_scryfall_429(resp.headers.get("Retry-After"), attempt)
+            continue
+        return resp
+    return last_resp
+
+
+def _fetch_scryfall_json(endpoint: str) -> httpx.Response:
+    return _request_scryfall_json("GET", endpoint)
+
+
 def resolve_card(card=None, url=None, name=None, set_code=None, scryfall_id=None) -> dict:
     if isinstance(card, dict):
         return card
+    basic_name = None
+    fallback_endpoints = []
+    req_name_for_cache = None
+    req_set_for_cache = (set_code or "").strip().lower()
+
     if scryfall_id:
-        if not _SCRYFALL_ID_RE.fullmatch(scryfall_id):
+        clean_id = scryfall_id.strip().lower()
+        if not _SCRYFALL_ID_RE.fullmatch(clean_id):
             raise ScryfallError(400, "ID de Scryfall inválido.")
-        endpoint = "https://api.scryfall.com/cards/%s" % scryfall_id
+        cached_card = _read_card_json_cache(f"id:{clean_id}")
+        if cached_card is not None:
+            return cached_card
+        endpoint = "https://api.scryfall.com/cards/%s" % clean_id
     elif url:
         match = _CARD_URL_RE.search(url)
         if not match:
             raise ScryfallError(400, "URL de Scryfall inválida.")
         endpoint = "https://api.scryfall.com/cards/%s/%s" % (match.group(1), match.group(2))
     elif name:
-        query = {"fuzzy": name}
-        if set_code:
-            query["set"] = set_code
-        endpoint = "https://api.scryfall.com/cards/named?" + urllib.parse.urlencode(query)
+        basic_name = normalize_basic_land_name(name)
+        lookup_name = basic_name or name.strip()
+        req_name_for_cache = lookup_name
+
+        # Check local disk JSON cache first (0 Scryfall API calls!)
+        cached_card = _read_card_json_cache(_norm_lookup_key(lookup_name, req_set_for_cache))
+        if cached_card is None and req_set_for_cache:
+            cached_card = _read_card_json_cache(_norm_lookup_key(lookup_name, ""))
+        if cached_card is not None:
+            if not basic_name or "basic" in str(cached_card.get("type_line") or "").lower():
+                return cached_card
+
+        if basic_name:
+            # Basic lands MUST always resolve strictly by exact name (never fuzzy!)
+            if set_code:
+                endpoint = "https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"exact": basic_name, "set": set_code})
+                fallback_endpoints.append("https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"exact": basic_name}))
+            else:
+                endpoint = "https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"exact": basic_name})
+        else:
+            # Try exact match first so short card names (e.g. "Shock", "Opt") never collide with fuzzy/prefix matches
+            exact_q = {"exact": name}
+            fuzzy_q = {"fuzzy": name}
+            if set_code:
+                exact_q["set"] = set_code
+                fuzzy_q["set"] = set_code
+            endpoint = "https://api.scryfall.com/cards/named?" + urllib.parse.urlencode(exact_q)
+            if set_code:
+                fallback_endpoints.append("https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"exact": name}))
+            fallback_endpoints.append("https://api.scryfall.com/cards/named?" + urllib.parse.urlencode(fuzzy_q))
+            if set_code:
+                fallback_endpoints.append("https://api.scryfall.com/cards/named?" + urllib.parse.urlencode({"fuzzy": name}))
     else:
         raise ScryfallError(400, "Envía 'card', 'url' o 'name'.")
 
-    _throttle_scryfall()
-    try:
-        with httpx.Client(headers=_headers(), timeout=_TIMEOUT, follow_redirects=True, transport=httpx.HTTPTransport(local_address="0.0.0.0", retries=2)) as client:
-            response = client.get(endpoint)
-    except httpx.HTTPError as exc:
-        raise ScryfallError(502, "Scryfall no respondió: %s" % exc.__class__.__name__)
+    response = _fetch_scryfall_json(endpoint)
+    for fb_url in fallback_endpoints:
+        if response.status_code != 404:
+            break
+        response = _fetch_scryfall_json(fb_url)
 
     if response.status_code == 429:
         retry_after = response.headers.get("Retry-After") or "60"
@@ -124,7 +413,96 @@ def resolve_card(card=None, url=None, name=None, set_code=None, scryfall_id=None
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("object") == "error":
         raise ScryfallError(404, "Carta no encontrada en Scryfall.")
+    if basic_name and "basic" not in str(payload.get("type_line") or "").lower():
+        raise ScryfallError(404, "Tierra básica '%s' no encontrada." % basic_name)
+    _write_card_json_cache(payload, requested_name=req_name_for_cache, requested_set=req_set_for_cache)
     return payload
+
+
+def prefetch_cards_collection(entries: list[dict]) -> dict:
+    """Resolve up to 75 cards per HTTP request via Scryfall POST /cards/collection and populate disk cache."""
+    if not isinstance(entries, list) or not entries:
+        return {"requested": 0, "cached_hits": 0, "fetched": 0}
+
+    pending_with_set: list[tuple[str, str, bool]] = []
+    seen = set()
+    cached_hits = 0
+
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        raw_name = str(item.get("name") or "").strip()
+        if not raw_name:
+            continue
+        set_code = str(item.get("set") or "").strip().lower()
+        basic = normalize_basic_land_name(raw_name)
+        canonical = basic or raw_name
+        dedup_key = _norm_lookup_key(canonical, set_code)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+
+        hit = _read_card_json_cache(dedup_key)
+        if hit is not None and (not basic or "basic" in str(hit.get("type_line") or "").lower()):
+            cached_hits += 1
+            continue
+        pending_with_set.append((canonical, set_code, bool(basic)))
+
+    fetched = 0
+
+    def _run_collection_batches(batch_items: list[tuple[str, str, bool]]) -> set[str]:
+        nonlocal fetched
+        resolved_names = set()
+        for start in range(0, len(batch_items), 75):
+            chunk = batch_items[start : start + 75]
+            identifiers = []
+            for cname, cset, _is_basic in chunk:
+                ident = {"name": cname}
+                if cset:
+                    ident["set"] = cset
+                identifiers.append(ident)
+            try:
+                resp = _request_scryfall_json(
+                    "POST",
+                    "https://api.scryfall.com/cards/collection",
+                    json_body={"identifiers": identifiers},
+                )
+                if resp.status_code != 200:
+                    continue
+                body = resp.json()
+                for card_obj in body.get("data") or []:
+                    if not isinstance(card_obj, dict) or card_obj.get("object") != "card":
+                        continue
+                    c_name = str(card_obj.get("name") or "").strip()
+                    c_basic = normalize_basic_land_name(c_name)
+                    if c_basic and "basic" not in str(card_obj.get("type_line") or "").lower():
+                        continue
+                    _write_card_json_cache(card_obj)
+                    fetched += 1
+                    resolved_names.add(c_name.lower())
+                    if "//" in c_name:
+                        resolved_names.add(c_name.split("//", 1)[0].strip().lower())
+            except ScryfallError:
+                break
+        return resolved_names
+
+    if pending_with_set:
+        _run_collection_batches(pending_with_set)
+        # Second pass without set code for any entry whose specific set code wasn't matched
+        retry_no_set = []
+        for cname, cset, is_basic in pending_with_set:
+            if _read_card_json_cache(_norm_lookup_key(cname, cset)) is not None:
+                continue
+            if cset and _read_card_json_cache(_norm_lookup_key(cname, "")) is None:
+                retry_no_set.append((cname, "", is_basic))
+        if retry_no_set:
+            _run_collection_batches(retry_no_set)
+
+    return {
+        "requested": len(seen),
+        "cached_hits": cached_hits,
+        "fetched": fetched,
+    }
 
 
 def _face_art(recipe: dict, warnings: list):
@@ -217,10 +595,15 @@ def _frame_stack(recipe: dict, warnings: list):
 def _set_symbol(set_code, warnings: list):
     if not set_code:
         return {"url": None, "path": None}
-    url = "https://svgs.scryfall.io/sets/%s.svg" % set_code.lower()
+    code_low = set_code.strip().lower()
+    if code_low in _MISSING_SET_SYMBOLS:
+        return {"url": None, "path": None}
+    url = "https://svgs.scryfall.io/sets/%s.svg" % code_low
     try:
         local = download(url)
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            _MISSING_SET_SYMBOLS.add(code_low)
         warnings.append("set_symbol_%s" % exc.response.status_code)
         return {"url": None, "path": None}
     except httpx.HTTPError:
@@ -276,10 +659,18 @@ def build_card_project(card: dict, face_index=None, showcase_style_override=None
     return project
 
 
-def save_project_file(project: dict) -> str:
+def save_project_file(project: dict, root_dir: str | None = None) -> str:
+    pid = os.path.basename(str(project.get("project_id") or "").strip())
+    if not pid or pid in (".", ".."):
+        raise ValueError("Invalid project_id")
+    project["project_id"] = pid
     os.makedirs(PROJECTS_DIR, exist_ok=True)
-    path = os.path.join(PROJECTS_DIR, "%s.json" % project["project_id"])
+    path = os.path.join(PROJECTS_DIR, "%s.json" % pid)
     atomic_write_json(path, project)
+    if root_dir and os.path.isdir(root_dir):
+        ws_paths = ensure_workspace_subdirs(root_dir)
+        ws_json_path = os.path.join(ws_paths["json"], "%s.json" % pid)
+        atomic_write_json(ws_json_path, project)
     return path
 
 
@@ -365,11 +756,15 @@ def _normalize_loaded_project(project: dict) -> dict:
     return project
 
 
-def load_project_file(project_id: str):
+def load_project_file(project_id: str, root_dir: str | None = None):
     name = os.path.basename(project_id)
-    if name != project_id or not project_id:
+    if name != project_id or not project_id or name in (".", ".."):
         return None
     path = os.path.join(PROJECTS_DIR, "%s.json" % project_id)
+    if not os.path.isfile(path) and root_dir and os.path.isdir(root_dir):
+        alt = os.path.join(os.path.abspath(root_dir), "cards", "json", "%s.json" % project_id)
+        if os.path.isfile(alt):
+            path = alt
     if not os.path.isfile(path):
         return None
     with open(path, "r", encoding="utf-8") as f:
@@ -379,6 +774,7 @@ def load_project_file(project_id: str):
 
 def register_card_project(root_dir: str, project: dict) -> dict:
     state = load_project_from_dir(root_dir)
+    save_project_file(project, root_dir=root_dir)
     entry = {
         "id": project["project_id"],
         "project_id": project["project_id"],

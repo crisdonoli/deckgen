@@ -1,4 +1,4 @@
-import { iconSvg } from './icons.js?v=1';
+import { iconSvg } from './icons.js?v=2';
 import { applyMaskToCanvas, drawArtInto, loadImageElement } from './crop_masks.js?v=3';
 import { createRecordingContext } from './canvas_recorder.js?v=1';
 

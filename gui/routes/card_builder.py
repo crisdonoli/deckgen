@@ -25,10 +25,13 @@ from core.workspace import ensure_workspace_subdirs
 from services.card_project import (
     USER_AGENT,
     ScryfallError,
+    _record_scryfall_429,
     _throttle_scryfall,
     build_card_project,
     cache_path_for_key,
     load_project_file,
+    normalize_basic_land_name,
+    prefetch_cards_collection,
     register_card_project,
     resolve_card,
     save_project_file,
@@ -522,20 +525,43 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
     page_size = int(payload.get("page_size") or 20)
     unique = payload.get("unique") if payload.get("unique") in ("cards", "prints") else "cards"
     tokens = bool(payload.get("tokens"))
-    # Scryfall's /cards/search hides tokens unless the query targets them explicitly.
-    scryfall_query = f"({query}) t:token" if tokens else query
+    exact_match = bool(payload.get("exact_match"))
 
-    key = (query.lower(), page, unique, page_size, tokens)
+    basic_name = None if tokens else normalize_basic_land_name(query)
+    if tokens:
+        # Scryfall's /cards/search hides tokens unless the query targets them explicitly.
+        scryfall_query = f"({query}) t:token"
+    elif basic_name:
+        # Basic land names (including plurals/typos like "plains", "plain", "swaps", "mountains")
+        # must resolve exclusively to true Basic Lands rather than substring/fuzzy matches.
+        scryfall_query = f'!"{basic_name}" t:basic'
+    elif exact_match:
+        safe_q = query.replace('"', '')
+        scryfall_query = f'!"{safe_q}"'
+    else:
+        scryfall_query = query
+
+    key = (scryfall_query.lower(), page, unique, page_size, tokens)
     cached = _search_cache_get(key)
     if cached is not None:
         return cached
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     params = {"q": scryfall_query, "page": page, "unique": unique, "order": "name"}
-    await asyncio.get_running_loop().run_in_executor(None, _throttle_scryfall)
+    loop = asyncio.get_running_loop()
     try:
         async with httpx.AsyncClient(headers=headers, timeout=20.0, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)) as client:
-            resp = await client.get(_SCRYFALL_SEARCH_URL, params=params)
+            resp = None
+            for attempt in range(4):
+                await loop.run_in_executor(None, _throttle_scryfall)
+                resp = await client.get(_SCRYFALL_SEARCH_URL, params=params)
+                if resp.status_code == 429 and attempt < 3:
+                    await loop.run_in_executor(None, _record_scryfall_429, resp.headers.get("Retry-After"), attempt)
+                    continue
+                break
+            if resp.status_code == 404 and exact_match and not basic_name:
+                await loop.run_in_executor(None, _throttle_scryfall)
+                resp = await client.get(_SCRYFALL_SEARCH_URL, params={"q": query, "page": page, "unique": unique, "order": "name"})
     except httpx.HTTPError:
         return JSONResponse(status_code=502, content={"error": "scryfall_unavailable"})
 
@@ -553,7 +579,14 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
         return JSONResponse(status_code=502, content={"error": "scryfall_unavailable"})
 
     body = resp.json()
-    cards = [_search_card(c) for c in (body.get("data") or [])][:page_size]
+    raw_items = body.get("data") or []
+    if basic_name:
+        raw_items = [c for c in raw_items if "basic" in str(c.get("type_line") or "").lower()]
+    else:
+        q_low = (basic_name or query).strip().lower()
+        raw_items.sort(key=lambda c: 0 if str(c.get("name") or "").strip().lower() == q_low else 1)
+
+    cards = [_search_card(c) for c in raw_items][:page_size]
     result = _search_payload(query, page, cards, bool(body.get("has_more")), int(body.get("total_cards") or 0))
     _search_cache_put(key, result)
     return result
@@ -569,15 +602,27 @@ def _project_recipe(card: dict, face_index, showcase_style_override) -> dict:
     return recipe
 
 
+@router.post("/prefetch-decklist")
+async def api_cb_prefetch_decklist(payload: Dict[str, Any] = Body(...)):
+    entries = payload.get("entries") if isinstance(payload.get("entries"), list) else []
+    loop = asyncio.get_running_loop()
+    stats = await loop.run_in_executor(None, prefetch_cards_collection, entries)
+    return {"status": "ok", **stats}
+
+
 @router.post("/import-scryfall")
 async def api_cb_import_scryfall(payload: Dict[str, Any] = Body(...)):
+    loop = asyncio.get_running_loop()
     try:
-        card = resolve_card(
-            card=payload.get("card"),
-            scryfall_id=(payload.get("scryfall_id") or "").strip() or None,
-            url=(payload.get("url") or "").strip() or None,
-            name=(payload.get("name") or "").strip() or None,
-            set_code=(payload.get("set") or "").strip() or None,
+        card = await loop.run_in_executor(
+            None,
+            lambda: resolve_card(
+                card=payload.get("card"),
+                scryfall_id=(payload.get("scryfall_id") or "").strip() or None,
+                url=(payload.get("url") or "").strip() or None,
+                name=(payload.get("name") or "").strip() or None,
+                set_code=(payload.get("set") or "").strip() or None,
+            ),
         )
     except ScryfallError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
@@ -602,11 +647,61 @@ async def api_cb_import_scryfall(payload: Dict[str, Any] = Body(...)):
 
 
 @router.get("/project/{project_id}")
-async def api_cb_project(project_id: str):
-    project = load_project_file(project_id)
+async def api_cb_project(project_id: str, root_dir: str = ""):
+    project = load_project_file(project_id, root_dir=(root_dir or "").strip() or None)
     if project is None:
         raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
     return project
+
+
+@router.put("/project/{project_id}")
+async def api_cb_save_project(project_id: str, payload: Dict[str, Any] = Body(...)):
+    clean_id = os.path.basename((project_id or "").strip())
+    if not clean_id or clean_id != project_id or clean_id in (".", ".."):
+        raise HTTPException(status_code=400, detail="ID de proyecto inválido.")
+    project = payload.get("project") if isinstance(payload.get("project"), dict) else None
+    if project is None:
+        raise HTTPException(status_code=400, detail="Payload 'project' requerido.")
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    to_save = dict(project)
+    to_save["project_id"] = clean_id
+    save_project_file(to_save, root_dir=root_dir)
+    return {"status": "ok", "project_id": clean_id}
+
+
+@router.post("/projects/batch")
+async def api_cb_projects_batch(payload: Dict[str, Any] = Body(...)):
+    ids = payload.get("project_ids") if isinstance(payload.get("project_ids"), list) else []
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    projects: Dict[str, Any] = {}
+    for raw_id in ids:
+        pid = str(raw_id or "").strip()
+        if not pid:
+            continue
+        proj = load_project_file(pid, root_dir=root_dir)
+        if proj is not None:
+            projects[pid] = proj
+    return {"status": "ok", "projects": projects}
+
+
+@router.post("/projects/save-batch")
+async def api_cb_projects_save_batch(payload: Dict[str, Any] = Body(...)):
+    raw_projects = payload.get("projects")
+    if not isinstance(raw_projects, dict):
+        raise HTTPException(status_code=400, detail="Payload 'projects' debe ser un objeto.")
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    saved_ids = []
+    for raw_id, proj in raw_projects.items():
+        clean_id = os.path.basename(str(raw_id or "").strip())
+        if not clean_id or clean_id != str(raw_id or "").strip() or clean_id in (".", ".."):
+            continue
+        if not isinstance(proj, dict):
+            continue
+        to_save = dict(proj)
+        to_save["project_id"] = clean_id
+        save_project_file(to_save, root_dir=root_dir)
+        saved_ids.append(clean_id)
+    return {"status": "ok", "saved_count": len(saved_ids), "saved_ids": saved_ids}
 
 
 @router.get("/asset/{key}")
@@ -767,7 +862,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
 
     files, backs = [], []
     for project_id in project_ids:
-        project = load_project_file(project_id)
+        project = load_project_file(project_id, root_dir=root_dir)
         if project is None or not project.get("recipe"):
             raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
         stem = safe_card_filename(project.get("name") or project_id)
@@ -800,7 +895,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
 
 @router.post("/export")
 async def api_cb_export(payload: Dict[str, Any] = Body(...)):
-    project = load_project_file(payload.get("project_id") or "")
+    project = load_project_file(payload.get("project_id") or "", root_dir=(payload.get("root_dir") or "").strip() or None)
     if project is None:
         raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
 

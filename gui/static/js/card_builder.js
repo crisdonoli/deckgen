@@ -7,7 +7,7 @@ import {
   saveActiveWorkspaceState,
   setGlobalLoading,
   showToast,
-} from './modules/workspace_client.js?v=23';
+} from './modules/workspace_client.js?v=24';
 import { CropMaskModal, loadImageElement } from './modules/crop_masks.js?v=3';
 import { LayerEraserModal } from './modules/eraser_modal.js?v=2';
 import {
@@ -33,7 +33,8 @@ import {
   resolveSetSymbolUrl,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=63';
+} from './modules/layer_manager.js?v=64';
+import { QuickEditor } from './modules/quick_editor.js?v=1';
 
 initThemeAndNavbar('card-builder');
 
@@ -82,6 +83,8 @@ const ctx = canvas.getContext('2d');
 
 let layerManager = null;
 let cropModal = null;
+let quickEditor = null;
+let quickEditArtCallback = null;
 
 const state = { project: null, faceIndex: 0, faces: {}, dirty: false };
 
@@ -264,6 +267,25 @@ function performRedo() {
 
 let _persistTimer = null;
 async function _flushPersist(silent = true) {
+  if (detailView.style.display !== 'none' && state.project?.project_id) {
+    const face = currentProjectFace();
+    const card = getActiveCard();
+    if (card && face && (card.project_id || card.id) === state.project.project_id) {
+      syncProjectFaceFromCard(card, face);
+      if (face.text_layers) {
+        face.text_layers.official_title = {
+          ...(face.text_layers.official_title || { bounds: null }),
+          text: card.official_name || '',
+        };
+      }
+      quickEditor?.projectsMap?.set(state.project.project_id, state.project);
+      fetch(`/api/card-builder/project/${encodeURIComponent(state.project.project_id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: state.project, root_dir: getActiveRootDir() }),
+      }).catch(() => {});
+    }
+  }
   if (!workspaceState?.root_dir) return;
   try {
     await saveActiveWorkspaceState(workspaceState);
@@ -2045,6 +2067,7 @@ async function renderCardCanvas(card, opts = {}) {
 
 function renderLists() {
   const cards = getCards();
+  quickEditor?.updateLaunchButtonState();
   const readySet = getReadyIds();
   const filtered = visibleBoardCards();
   loadedCountEl.textContent = filtered.length === cards.length ? String(cards.length) : `${filtered.length} / ${cards.length}`;
@@ -2198,6 +2221,124 @@ function dfcBadgeHtml(card) {
   return `<span class="cb-dfc-badge${isFront ? '' : ' is-back'}" title="${tip.replace(/"/g, '&quot;')}">⇄ ${isFront ? 'Front' : 'Back'}</span>`;
 }
 
+const BASIC_LAND_ALIASES = {
+  plain: 'Plains',
+  plains: 'Plains',
+  'basic plain': 'Plains',
+  'basic plains': 'Plains',
+  'basic land plain': 'Plains',
+  'basic land plains': 'Plains',
+  llanura: 'Plains',
+  llanuras: 'Plains',
+  'llanura basica': 'Plains',
+  'llanuras basicas': 'Plains',
+  island: 'Island',
+  islands: 'Island',
+  'basic island': 'Island',
+  'basic islands': 'Island',
+  'basic land island': 'Island',
+  'basic land islands': 'Island',
+  isla: 'Island',
+  islas: 'Island',
+  'isla basica': 'Island',
+  'islas basicas': 'Island',
+  swamp: 'Swamp',
+  swamps: 'Swamp',
+  swap: 'Swamp',
+  swaps: 'Swamp',
+  'basic swamp': 'Swamp',
+  'basic swamps': 'Swamp',
+  'basic land swamp': 'Swamp',
+  'basic land swamps': 'Swamp',
+  pantano: 'Swamp',
+  pantanos: 'Swamp',
+  'pantano basico': 'Swamp',
+  'pantanos basicos': 'Swamp',
+  mountain: 'Mountain',
+  mountains: 'Mountain',
+  'basic mountain': 'Mountain',
+  'basic mountains': 'Mountain',
+  'basic land mountain': 'Mountain',
+  'basic land mountains': 'Mountain',
+  montana: 'Mountain',
+  montanas: 'Mountain',
+  'montaña': 'Mountain',
+  'montañas': 'Mountain',
+  'montana basica': 'Mountain',
+  'montanas basicas': 'Mountain',
+  'montaña basica': 'Mountain',
+  'montañas basicas': 'Mountain',
+  forest: 'Forest',
+  forests: 'Forest',
+  'basic forest': 'Forest',
+  'basic forests': 'Forest',
+  'basic land forest': 'Forest',
+  'basic land forests': 'Forest',
+  bosque: 'Forest',
+  bosques: 'Forest',
+  'bosque basico': 'Forest',
+  'bosques basicos': 'Forest',
+  waste: 'Wastes',
+  wastes: 'Wastes',
+  'basic waste': 'Wastes',
+  'basic wastes': 'Wastes',
+  'basic land waste': 'Wastes',
+  'basic land wastes': 'Wastes',
+  yermo: 'Wastes',
+  yermos: 'Wastes',
+  'snow covered plain': 'Snow-Covered Plains',
+  'snow covered plains': 'Snow-Covered Plains',
+  'snow plain': 'Snow-Covered Plains',
+  'snow plains': 'Snow-Covered Plains',
+  'llanura nevada': 'Snow-Covered Plains',
+  'llanuras nevadas': 'Snow-Covered Plains',
+  'snow covered island': 'Snow-Covered Island',
+  'snow covered islands': 'Snow-Covered Island',
+  'snow island': 'Snow-Covered Island',
+  'snow islands': 'Snow-Covered Island',
+  'isla nevada': 'Snow-Covered Island',
+  'islas nevadas': 'Snow-Covered Island',
+  'snow covered swamp': 'Snow-Covered Swamp',
+  'snow covered swamps': 'Snow-Covered Swamp',
+  'snow covered swap': 'Snow-Covered Swamp',
+  'snow covered swaps': 'Snow-Covered Swamp',
+  'snow swamp': 'Snow-Covered Swamp',
+  'snow swamps': 'Snow-Covered Swamp',
+  'pantano nevado': 'Snow-Covered Swamp',
+  'pantanos nevados': 'Snow-Covered Swamp',
+  'snow covered mountain': 'Snow-Covered Mountain',
+  'snow covered mountains': 'Snow-Covered Mountain',
+  'snow mountain': 'Snow-Covered Mountain',
+  'snow mountains': 'Snow-Covered Mountain',
+  'montana nevada': 'Snow-Covered Mountain',
+  'montanas nevadas': 'Snow-Covered Mountain',
+  'montaña nevada': 'Snow-Covered Mountain',
+  'montañas nevadas': 'Snow-Covered Mountain',
+  'snow covered forest': 'Snow-Covered Forest',
+  'snow covered forests': 'Snow-Covered Forest',
+  'snow forest': 'Snow-Covered Forest',
+  'snow forests': 'Snow-Covered Forest',
+  'bosque nevado': 'Snow-Covered Forest',
+  'bosques nevados': 'Snow-Covered Forest',
+  'snow covered waste': 'Snow-Covered Wastes',
+  'snow covered wastes': 'Snow-Covered Wastes',
+  'snow waste': 'Snow-Covered Wastes',
+  'snow wastes': 'Snow-Covered Wastes',
+  'yermo nevado': 'Snow-Covered Wastes',
+  'yermos nevados': 'Snow-Covered Wastes',
+};
+
+function normalizeBasicLandName(rawName) {
+  if (!rawName) return null;
+  const cleaned = String(rawName)
+    .trim()
+    .toLowerCase()
+    .replace(/[-_—]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return BASIC_LAND_ALIASES[cleaned] || null;
+}
+
 function computeTxtCheckStatus() {
   const cb = ensureCardBuilderState();
   const manifest = cb.txt_manifest;
@@ -2223,7 +2364,8 @@ function computeTxtCheckStatus() {
   manifest.entries.forEach((entry) => {
     const qty = entry.count || 1;
     totalCopies += qty;
-    const match = cardNormIndex.get(norm(entry.name));
+    const canonicalName = normalizeBasicLandName(entry.name) || entry.name;
+    const match = cardNormIndex.get(norm(canonicalName)) || cardNormIndex.get(norm(entry.name));
     if (match) {
       const isReady = readySet.has(match.id);
       if (isReady) readyMatched++;
@@ -4033,6 +4175,15 @@ function bindChangeArtModal() {
   };
 
   function selectArt(url, artist) {
+    if (quickEditArtCallback && document.getElementById('cb-quick-edit-view')?.style.display !== 'none') {
+      const cb = quickEditArtCallback;
+      quickEditArtCallback = null;
+      modal.classList.remove('open');
+      cb(url, artist);
+      showToast('Artwork applied');
+      return;
+    }
+    quickEditArtCallback = null;
     if (pendingProjectArt) {
       pendingProjectArt = false;
       modal.classList.remove('open');
@@ -4076,7 +4227,10 @@ function bindChangeArtModal() {
   ['cb-ca-json-q', 'cb-ca-sf-q', 'cb-ca-mpc-q', 'cb-ca-wm-q'].forEach((id) => {
     document.getElementById(id)?.addEventListener('input', (e) => updatePinterestLink(e.target.value));
   });
-  closeBtn.addEventListener('click', () => modal.classList.remove('open'));
+  closeBtn.addEventListener('click', () => {
+    quickEditArtCallback = null;
+    modal.classList.remove('open');
+  });
 
   tabs.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4882,6 +5036,34 @@ function bindProjectPanels() {
   bindDetailEvents();
   bindChangeArtModal();
   bindProjectPanels();
+
+  quickEditor = new QuickEditor({
+    getCards,
+    getReadyIds,
+    toggleReady,
+    getActiveRootDir,
+    persistState,
+    renderLists,
+    openDetail,
+    showToast,
+    setGlobalLoading,
+    toSameOriginUrl,
+    faceEditsSnapshot,
+    applyFaceSnapshot,
+    cardDisplayName,
+    onProjectUpdated: (pid, proj) => {
+      if (state.project && state.project.project_id === pid) {
+        state.project = proj;
+      }
+    },
+    openFullArtModalForCard: (card) => {
+      activeCardId = card.id;
+      quickEditArtCallback = (url, artist) => quickEditor.notifyExternalArtSelected(url, artist);
+      document.getElementById('cb-change-art-btn')?.click();
+    },
+  });
+  quickEditor.init();
+
   renderLists();
 
   document.getElementById('nav-save-state-btn')?.addEventListener('click', () => persistState(false));
@@ -5019,18 +5201,127 @@ function bindProjectPanels() {
   });
 
   function parseMtgoLines(text) {
+    const mergedMap = new Map();
     const entries = [];
     for (const rawLine of text.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('//') || /^(sideboard|commander|companion|deck)$/i.test(line)) continue;
-      const m = line.match(/^(\d+)[xX]?\s+(.+?)(?:\s+\([A-Za-z0-9]+\)\s*\d*.*)?$/);
-      if (m) {
-        entries.push({ count: parseInt(m[1], 10) || 1, name: m[2].trim() });
+      let line = rawLine
+        .replace(/\s+#.*$/, '')
+        .replace(/\s+\^[^^]*\^\s*$/, '')
+        .replace(/(?:\s+\*[A-Za-z]+\*)+\s*$/g, '')
+        .trim();
+      if (!line || line.startsWith('//') || line.startsWith('#')) continue;
+      if (/^(?:deck|maindeck|mainboard|sideboard|commander|companion|maybeboard|lands|creatures|instants|sorceries|artifacts|enchantments|planeswalkers|battles)(?:\s*\(\d+\))?\s*:?$/i.test(line)) {
+        continue;
+      }
+
+      let count = 1;
+      let rest = line;
+
+      // Match leading "x9 Plains", "X 9 Plains", "9x Plains", "9 x Plains", or "9 Plains"
+      const mLeadX = line.match(/^[xX]\s*(\d+)\s+(.+)$/);
+      const mLeadNum = !mLeadX && line.match(/^(\d+)\s*[xX]?\s+(.+)$/);
+      // Match trailing "Plains x9" or "Plains 9x"
+      const mTrail = !mLeadX && !mLeadNum && line.match(/^(.+?)\s+(?:[xX]\s*(\d+)|(\d+)\s*[xX])$/);
+
+      if (mLeadX) {
+        count = parseInt(mLeadX[1], 10) || 1;
+        rest = mLeadX[2].trim();
+      } else if (mLeadNum) {
+        count = parseInt(mLeadNum[1], 10) || 1;
+        rest = mLeadNum[2].trim();
+      } else if (mTrail) {
+        rest = mTrail[1].trim();
+        count = parseInt(mTrail[2] || mTrail[3], 10) || 1;
+      }
+
+      let setCode = '';
+      const setMatch = rest.match(/^(.+?)\s+(?:\(([A-Za-z0-9]{2,6})\)|\[([A-Za-z0-9]{2,6})\])(?:\s+[A-Za-z0-9★†-]+)?$/);
+      if (setMatch) {
+        rest = setMatch[1].trim();
+        setCode = (setMatch[2] || setMatch[3] || '').toLowerCase();
+      }
+
+      const canonicalBasic = normalizeBasicLandName(rest);
+      const finalName = canonicalBasic || rest;
+      if (!finalName) continue;
+
+      const mergeKey = `${finalName.toLowerCase()}|${setCode}`;
+      if (mergedMap.has(mergeKey)) {
+        mergedMap.get(mergeKey).count += count;
       } else {
-        entries.push({ count: 1, name: line });
+        const entry = { count, name: finalName, ...(setCode ? { set: setCode } : {}) };
+        mergedMap.set(mergeKey, entry);
+        entries.push(entry);
       }
     }
     return entries;
+  }
+
+  async function prefetchDecklistBatch(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    try {
+      await fetch('/api/card-builder/prefetch-decklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries }),
+      });
+    } catch {}
+  }
+
+  async function importDecklistEntry(entry) {
+    const canonicalName = normalizeBasicLandName(entry.name) || entry.name;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const impResp = await fetch('/api/card-builder/import-scryfall', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: canonicalName,
+            set: entry.set || '',
+            root_dir: getActiveRootDir(),
+          }),
+        });
+        if (impResp.status === 429 && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+          continue;
+        }
+        if (impResp.ok) {
+          const project = await impResp.json();
+          const face0 = project.faces?.[0] || {};
+          const tl = face0.text_layers || {};
+          const col = tl.collector_info || {};
+          const existing = getCards().find((c) => c.project_id === project.project_id || c.id === project.project_id);
+          if (existing) {
+            existing.count = (existing.count || 1) + (entry.count || 1);
+            return [existing];
+          }
+          const cardItem = {
+            id: project.project_id,
+            project_id: project.project_id,
+            name: tl.title?.text || project.name || canonicalName,
+            set: (project.set || col.set || entry.set || 'mtg').toLowerCase(),
+            collector_number: project.collector_number || col.collector_number || '',
+            rarity: (col.rarity || 'common').toLowerCase(),
+            mana_cost: tl.mana_cost?.text || '',
+            type_line: tl.type_line?.text || '',
+            oracle_text: tl.oracle_text?.text || '',
+            flavor_text: tl.flavor_text?.text || '',
+            artist: col.artist || '',
+            art_crop_url: face0.art_layer?.url || '',
+            count: entry.count || 1,
+          };
+          if ((project.faces || []).length >= 2) {
+            cardItem.face_names = project.faces.map((f, idx) => f.text_layers?.title?.text || f.face_ref || `Face ${idx + 1}`);
+          }
+          getCards().push(cardItem);
+          return [cardItem];
+        }
+        break;
+      } catch {
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+    return [];
   }
 
   const txtInput = document.getElementById('cb-import-txt-input');
@@ -5046,7 +5337,7 @@ function bindProjectPanels() {
 
     ensureCardBuilderState().txt_manifest = {
       filename: file.name,
-      entries: entries.map((e) => ({ name: e.name, count: e.count })),
+      entries: entries.map((e) => ({ name: e.name, count: e.count, ...(e.set ? { set: e.set } : {}) })),
     };
 
     const modal = document.getElementById('cb-import-progress-modal');
@@ -5060,22 +5351,15 @@ function bindProjectPanels() {
     subEl.textContent = `0 / ${entries.length}`;
 
     let imported = 0;
-    const styleKey = ensureCardBuilderState().global_frame_style || 'M15Regular';
 
     try {
+      txtEl.textContent = `Resolving ${entries.length} cards in batch...`;
+      await prefetchDecklistBatch(entries);
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         txtEl.textContent = `Downloading: ${entry.name}...`;
         try {
-          const resp = await fetch('/api/card-builder/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: entry.name, count: entry.count, style_key: styleKey, root_dir: getActiveRootDir() }),
-          });
-          if (resp.ok) {
-            const data = await resp.json();
-            if ((await addSearchedCards(data, entry.count)).length) imported++;
-          }
+          if ((await importDecklistEntry(entry)).length) imported++;
         } catch {}
         const pct = Math.round(((i + 1) / entries.length) * 100);
         barEl.style.width = `${pct}%`;
@@ -5116,15 +5400,7 @@ function bindProjectPanels() {
   const txtCheckClose = document.getElementById('cb-txt-check-close');
 
   async function retryFetchCardFromTxt(entry) {
-    const styleKey = ensureCardBuilderState().global_frame_style || 'M15Regular';
-    const resp = await fetch('/api/card-builder/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: entry.name, count: entry.count || 1, style_key: styleKey, root_dir: getActiveRootDir() }),
-    });
-    if (!resp.ok) return false;
-    const data = await resp.json();
-    return (await addSearchedCards(data, entry.count || 1)).length > 0;
+    return (await importDecklistEntry(entry)).length > 0;
   }
 
   function renderTxtCheckModal() {
@@ -5175,6 +5451,7 @@ function bindProjectPanels() {
         retryAllBtn.disabled = true;
         retryAllBtn.textContent = 'Retrying...';
         let added = 0;
+        await prefetchDecklistBatch(status.missing);
         for (const entry of status.missing) {
           try { if (await retryFetchCardFromTxt(entry)) added++; } catch {}
         }

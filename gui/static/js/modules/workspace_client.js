@@ -1,4 +1,4 @@
-import { iconSvg, hydrateIcons } from './icons.js?v=1';
+import { iconSvg, hydrateIcons } from './icons.js?v=2';
 
 const ACTIVE_ROOT_KEY = 'deckgen-active-root';
 const PROJECTS_HISTORY_KEY = 'deckgen-projects-history';
