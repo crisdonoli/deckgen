@@ -3,6 +3,7 @@ import base64
 import io
 import os
 import shutil
+import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
@@ -16,19 +17,58 @@ from services.deck_service import build_card_project, build_deck_sheets, dfc_bac
 
 router = APIRouter(prefix="/api/deck")
 
-_PROGRESS_STATE: Dict[str, Any] = {"percent": 0, "message": "Listo", "done": True}
+_PROGRESS_STATE: Dict[str, Any] = {
+    "percent": 0,
+    "message": "Listo",
+    "done": True,
+    "started_at": None,
+    "current": 0,
+    "total": 0,
+}
+
+
+def _reset_progress(message: str = "Iniciando generación de hojas...", percent: int = 3) -> None:
+    _PROGRESS_STATE.update({
+        "percent": percent,
+        "message": message,
+        "done": False,
+        "started_at": time.monotonic(),
+        "current": 0,
+        "total": 0,
+    })
 
 
 def _set_progress(done: int, total: int, message: str) -> None:
-    pct = int(round((done / max(1, total)) * 100))
-    _PROGRESS_STATE["percent"] = min(99, max(0, pct))
+    # Map card rendering/conversion steps into 5%..80% so sheet assembly (82%) and PDF save (90%..100%) advance smoothly
+    frac = done / max(1, total)
+    pct = 5 + int(round(frac * 75))
+    _PROGRESS_STATE["percent"] = min(82, max(5, pct))
     _PROGRESS_STATE["message"] = message
     _PROGRESS_STATE["done"] = False
+    _PROGRESS_STATE["current"] = done
+    _PROGRESS_STATE["total"] = total
 
 
 @router.get("/progress")
 async def api_deck_progress():
-    return _PROGRESS_STATE
+    started = _PROGRESS_STATE.get("started_at")
+    pct = int(_PROGRESS_STATE.get("percent") or 0)
+    done = bool(_PROGRESS_STATE.get("done"))
+    elapsed_s = max(0.0, time.monotonic() - started) if started else 0.0
+    eta_s = None
+    if done:
+        eta_s = 0.0
+    elif started and pct >= 6 and elapsed_s >= 0.4:
+        eta_s = max(0.0, elapsed_s * (100.0 - pct) / float(pct))
+    return {
+        "percent": pct,
+        "message": _PROGRESS_STATE.get("message") or "",
+        "done": done,
+        "elapsed_s": round(elapsed_s, 1),
+        "eta_s": round(eta_s, 1) if eta_s is not None else None,
+        "current": int(_PROGRESS_STATE.get("current") or 0),
+        "total": int(_PROGRESS_STATE.get("total") or 0),
+    }
 
 
 @router.get("/cards")
@@ -170,7 +210,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
             return {"status": "collision", "collision": col_info}
 
     dest_dir = resolve_collision_target(paths["sheets"], export_base_name, collision_mode or "version")
-    _PROGRESS_STATE.update({"percent": 5, "message": "Iniciando generación de hojas...", "done": False})
+    _reset_progress("Iniciando generación de hojas...", percent=3)
 
     loop = asyncio.get_running_loop()
     try:
@@ -200,7 +240,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
                 progress_cb=_set_progress,
             ),
         )
-        _PROGRESS_STATE.update({"percent": 92, "message": "Guardando PDF final...", "done": False})
+        _PROGRESS_STATE.update({"percent": 90, "message": f"Guardando PDF final ({len(sheets)} hoja(s))...", "done": False})
         pdf_name = f"deckgen_{face}_{paper}.pdf"
         pdf_path = await loop.run_in_executor(
             None, lambda: build_pdf(sheets, dest_dir, filename=pdf_name, dpi=export_dpi)
@@ -225,6 +265,84 @@ async def api_deck_download(path: str = Query(...)):
     if not os.path.isfile(abs_path):
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
     return FileResponse(abs_path, filename=os.path.basename(abs_path), media_type="application/pdf")
+
+
+@router.post("/verify-alignment")
+async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
+    """Compares Front sheet grid matrix against duplex-flipped Back sheet grid matrix.
+    Returns exact matrix subtraction metrics (Front - flip(Back)) and a visual diff image."""
+    import numpy as np
+    from PIL import Image, ImageOps
+    from core.sheets import back_offset_px, generate_sheets, sheet_geometry
+
+    paper = payload.get("paper", "a4")
+    landscape = bool(payload.get("landscape", False))
+    cut = payload.get("cut", "corners")
+    color = payload.get("color", "#ff0000")
+    thickness = float(payload.get("thickness", 0.5))
+    mark_len = float(payload.get("mark_len", 3.0))
+    card_spacing = float(payload.get("card_spacing", 0.0))
+    duplex_flip = bool(payload.get("duplex_flip", True))
+    bleed_mm = float(payload.get("bleed_mm", 0.0) or 0.0)
+    back_offset_mm = (
+        float(payload.get("back_offset_x", 0.0) or 0.0),
+        float(payload.get("back_offset_y", 0.0) or 0.0),
+    )
+    dpi = int(payload.get("dpi", 150) or 150)
+    dpi = max(100, min(300, dpi))
+
+    cols, rows, paper_px, card_px, _, _, _ = sheet_geometry(paper, landscape, dpi, card_spacing)
+    n_slots = cols * rows
+    # Distinct solid-color slot markers so both grid geometry AND slot-to-slot duplex pairing are verified
+    probe_cards = [
+        Image.new("RGB", card_px, (30 + (i * 19) % 180, 60 + (i * 37) % 160, 190 - (i * 13) % 150))
+        for i in range(n_slots)
+    ]
+
+    front_sheet = generate_sheets(
+        probe_cards, paper, landscape, dpi, cut, color, thickness, mark_len,
+        card_spacing=card_spacing, is_back=False, duplex_flip=duplex_flip,
+        bleed_mm=bleed_mm,
+    )[0]
+    back_sheet = generate_sheets(
+        probe_cards, paper, landscape, dpi, cut, color, thickness, mark_len,
+        card_spacing=card_spacing, is_back=True, duplex_flip=duplex_flip,
+        back_offset_mm=back_offset_mm, bleed_mm=bleed_mm,
+    )[0]
+
+    # Apply physical duplex flip (mirror X) to Back sheet before subtracting matrices
+    back_flipped = ImageOps.mirror(back_sheet)
+    f_arr = np.asarray(front_sheet, dtype=np.int16)
+    b_arr = np.asarray(back_flipped, dtype=np.int16)
+    abs_diff = np.abs(f_arr - b_arr)
+    pixel_diff_mask = np.any(abs_diff > 0, axis=2)
+    nonzero_pixels = int(np.count_nonzero(pixel_diff_mask))
+    total_pixels = int(f_arr.shape[0] * f_arr.shape[1])
+    max_diff = int(abs_diff.max()) if abs_diff.size else 0
+    mean_abs_diff = float(abs_diff.mean()) if abs_diff.size else 0.0
+
+    # Visual diff image: black = 0 exact match; bright magenta = mismatch
+    vis = np.zeros((f_arr.shape[0], f_arr.shape[1], 3), dtype=np.uint8)
+    vis[pixel_diff_mask] = (236, 72, 153)
+    buf = io.BytesIO()
+    Image.fromarray(vis, mode="RGB").save(buf, format="PNG")
+    diff_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    off_x_px, off_y_px = back_offset_px(back_offset_mm, dpi)
+
+    return {
+        "status": "ok",
+        "aligned_zero": nonzero_pixels == 0 and max_diff == 0,
+        "nonzero_pixels": nonzero_pixels,
+        "total_pixels": total_pixels,
+        "max_diff": max_diff,
+        "mean_abs_diff": round(mean_abs_diff, 6),
+        "duplex_flip": duplex_flip,
+        "back_offset_mm": [round(back_offset_mm[0], 3), round(back_offset_mm[1], 3)],
+        "back_offset_px": [off_x_px, off_y_px],
+        "paper_px": list(paper_px),
+        "grid": [cols, rows],
+        "diff_image_data_url": f"data:image/png;base64,{diff_b64}",
+    }
 
 
 @router.post("/clear-cache")
@@ -259,15 +377,8 @@ async def api_deck_upload_back(
         with open(final_pdf, "wb") as f:
             f.write(raw_bytes)
     elif ext in IMAGE_EXTS:
-        tmp_img = os.path.join(backs_dir, f"_tmp_{stem}{ext}")
-        with open(tmp_img, "wb") as f:
-            f.write(raw_bytes)
-        try:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, lambda: image_to_standard_pdf(tmp_img, final_pdf, dpi=DPI))
-        finally:
-            if os.path.isfile(tmp_img):
-                os.remove(tmp_img)
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, lambda: image_to_standard_pdf(raw_bytes, final_pdf, dpi=DPI))
     else:
         raise HTTPException(status_code=400, detail="Back file must be PDF or PNG/JPG image.")
 

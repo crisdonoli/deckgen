@@ -312,6 +312,75 @@ async function persist() {
     refreshPreviews();
   });
 
+  // Matrix Alignment Check Modal (Front − Flip(Back) == 0)
+  const alignModal = document.getElementById('dg-align-modal');
+  const runAlignmentCheck = async () => {
+    const cfg = readControlsToConfig();
+    const off = currentBackOffset(cfg);
+    const statusEl = document.getElementById('dg-align-status');
+    const statsEl = document.getElementById('dg-align-stats');
+    const diffImg = document.getElementById('dg-align-diff-img');
+    if (statusEl) {
+      statusEl.textContent = 'Calculando matriz Front − Flip(Back)...';
+      statusEl.style.color = 'var(--text)';
+    }
+    alignModal?.classList.add('open');
+    try {
+      const resp = await fetch('/api/deck/verify-alignment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paper: cfg.paper,
+          landscape: cfg.landscape,
+          cut: cfg.cut,
+          color: cfg.color,
+          thickness: cfg.thickness,
+          mark_len: cfg.mark_len,
+          card_spacing: cfg.card_spacing,
+          duplex_flip: cfg.duplex_flip,
+          bleed_mm: cfg.bleed_mm || 0,
+          back_offset_x: off.x,
+          back_offset_y: off.y,
+          dpi: 150,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || 'Error al verificar alineación');
+      if (diffImg && data.diff_image_data_url) diffImg.src = data.diff_image_data_url;
+      if (statusEl) {
+        if (data.aligned_zero) {
+          statusEl.textContent = '✓ Alineación perfecta: Front − Flip(Back) = 0 absoluto (0 píxeles de diferencia)';
+          statusEl.style.color = '#22c55e';
+        } else {
+          statusEl.textContent = `⚠ Diferencia detectada: ${data.nonzero_pixels.toLocaleString()} píxeles ≠ 0 (max_diff = ${data.max_diff})`;
+          statusEl.style.color = '#f59e0b';
+        }
+      }
+      if (statsEl) {
+        statsEl.textContent = `Grilla: ${data.grid[0]}×${data.grid[1]} · Duplex Mirror: ${data.duplex_flip ? 'ON' : 'OFF'} · Back Offset: (${data.back_offset_mm[0]} mm, ${data.back_offset_mm[1]} mm) · Media |Δ|: ${data.mean_abs_diff}`;
+      }
+    } catch (err) {
+      if (statusEl) {
+        statusEl.textContent = `Error: ${err.message || err}`;
+        statusEl.style.color = 'var(--danger)';
+      }
+    }
+  };
+  document.getElementById('dg-verify-align-btn')?.addEventListener('click', runAlignmentCheck);
+  document.getElementById('dg-align-close')?.addEventListener('click', () => alignModal?.classList.remove('open'));
+  document.getElementById('dg-align-ok-btn')?.addEventListener('click', () => alignModal?.classList.remove('open'));
+  document.getElementById('dg-align-zero-btn')?.addEventListener('click', async () => {
+    const cfg = readControlsToConfig();
+    cfg.duplex_flip = true;
+    document.getElementById('dg-duplex-flip').checked = true;
+    delete cfg.back_offsets[backOffsetKey(cfg)];
+    showBackOffsetControls(cfg);
+    persist();
+    refreshPreviews();
+    await runAlignmentCheck();
+    showToast('✓ Calibrado a 0 absoluto (Duplex Mirror ON · Back Offset 0, 0)');
+  });
+
   // Export Sheet DPI popup
   const exportModal = document.getElementById('dg-export-modal');
   document.getElementById('dg-export-sheet-btn').addEventListener('click', () => {
@@ -321,12 +390,73 @@ async function persist() {
   document.getElementById('dg-export-close').addEventListener('click', () => exportModal.classList.remove('open'));
   document.getElementById('dg-export-cancel').addEventListener('click', () => exportModal.classList.remove('open'));
 
+  const formatEtaSec = (sec) => {
+    if (sec == null || !Number.isFinite(sec)) return 'calculando...';
+    const s = Math.max(0, Math.round(sec));
+    if (s < 1) return '< 1s';
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}m ${String(rem).padStart(2, '0')}s`;
+  };
+
   document.getElementById('dg-export-confirm').addEventListener('click', async () => {
     const cfg = readControlsToConfig();
     const face = document.getElementById('dg-export-face').value;
     const exportDpi = parseInt(document.getElementById('dg-export-dpi').value, 10);
     const progEl = document.getElementById('dg-export-progress');
-    progEl.style.display = 'block';
+    const progMsg = document.getElementById('dg-export-progress-msg');
+    const progPct = document.getElementById('dg-export-progress-pct');
+    const progBar = document.getElementById('dg-export-progress-bar');
+    const progElapsed = document.getElementById('dg-export-progress-elapsed');
+    const progEta = document.getElementById('dg-export-progress-eta');
+    const confirmBtn = document.getElementById('dg-export-confirm');
+    const cancelBtn = document.getElementById('dg-export-cancel');
+
+    const setBusy = (busy) => {
+      if (confirmBtn) confirmBtn.disabled = busy;
+      if (cancelBtn) cancelBtn.disabled = busy;
+    };
+
+    const updateProgressUi = ({ percent = 0, message = '', elapsed_s = 0, eta_s = null }) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      if (progMsg) progMsg.textContent = message || 'Procesando...';
+      if (progPct) progPct.textContent = `${clamped}%`;
+      if (progBar) progBar.style.width = `${clamped}%`;
+      if (progElapsed) progElapsed.textContent = `Transcurrido: ${formatEtaSec(elapsed_s)}`;
+      if (progEta) progEta.textContent = eta_s == null ? 'ETA: calculando...' : `ETA: ~${formatEtaSec(eta_s)}`;
+    };
+
+    let pollTimer = null;
+    let pollStartMs = Date.now();
+    const startPolling = () => {
+      stopPolling();
+      pollStartMs = Date.now();
+      pollTimer = setInterval(async () => {
+        try {
+          const r = await fetch('/api/deck/progress', { cache: 'no-store' });
+          if (!r.ok) return;
+          const p = await r.json();
+          const localElapsed = (Date.now() - pollStartMs) / 1000;
+          updateProgressUi({
+            percent: p.percent ?? 0,
+            message: p.message || 'Generando hojas...',
+            elapsed_s: p.elapsed_s || localElapsed,
+            eta_s: p.eta_s,
+          });
+        } catch {}
+      }, 300);
+    };
+    const stopPolling = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    progEl.style.display = 'flex';
+    setBusy(true);
+    updateProgressUi({ percent: 2, message: 'Preparando exportación...', elapsed_s: 0, eta_s: null });
 
     const payload = {
       root_dir: getActiveRootDir(),
@@ -351,27 +481,42 @@ async function persist() {
       collision_mode: 'check',
     };
 
-    let resp = await fetch('/api/deck/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    let data = await resp.json();
-    if (data.status === 'collision') {
-      const choice = await promptCollisionResolution(data.collision);
-      if (!choice) { progEl.style.display = 'none'; return; }
-      payload.collision_mode = choice;
-      resp = await fetch('/api/deck/generate', {
+    try {
+      startPolling();
+      let resp = await fetch('/api/deck/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      data = await resp.json();
+      let data = await resp.json();
+      if (data.status === 'collision') {
+        stopPolling();
+        const choice = await promptCollisionResolution(data.collision);
+        if (!choice) return;
+        payload.collision_mode = choice;
+        updateProgressUi({ percent: 3, message: 'Iniciando generación de hojas...', elapsed_s: 0, eta_s: null });
+        startPolling();
+        resp = await fetch('/api/deck/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        data = await resp.json();
+      }
+      stopPolling();
+      if (!resp.ok) return showToast(data.detail || 'Error exportando hoja');
+      updateProgressUi({ percent: 100, message: 'Completado', elapsed_s: (Date.now() - pollStartMs) / 1000, eta_s: 0 });
+      await new Promise((r) => setTimeout(r, 250));
+      exportModal.classList.remove('open');
+      showToast(`PDF generado en ${data.pdf_path}`);
+    } catch (err) {
+      stopPolling();
+      showToast(`Error exportando hoja: ${err.message || err}`);
+    } finally {
+      stopPolling();
+      setBusy(false);
+      progEl.style.display = 'none';
     }
-    progEl.style.display = 'none';
-    exportModal.classList.remove('open');
-    if (!resp.ok) return showToast(data.detail || 'Error exportando hoja');
-    showToast(`PDF generado en ${data.pdf_path}`);
   });
 })();
 

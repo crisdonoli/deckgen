@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Deck Generator - DeckGen Studio</title>
   <link rel="stylesheet" href="/static/css/main.css?v=32">
-  <script type="module" src="/static/js/deck_generator.js?v=28"></script>
+  <script type="module" src="/static/js/deck_generator.js?v=30"></script>
 </head>
 <body>
   $navbar
@@ -51,6 +51,7 @@
             <input type="number" id="dg-back-offset-x" class="input" value="0" min="-10" max="10" step="0.1" style="width:56px;">
             <input type="number" id="dg-back-offset-y" class="input" value="0" min="-10" max="10" step="0.1" style="width:56px;">
           </label>
+          <button type="button" id="dg-verify-align-btn" class="btn btn-sm" title="Verifica Front − Flip(Back) = 0 absoluto para comprobar alineación exacta de los backs">✓ Check Align</button>
         </div>
         <div class="ribbon-group-title">Paper</div>
       </div>
@@ -166,10 +167,45 @@
             <option value="1200">1200 DPI (Maximum sharpness)</option>
           </select>
         </div>
-        <div id="dg-export-progress" style="display:none; font-size:12px; color:var(--accent);">Processing and converting in background...</div>
+        <div id="dg-export-progress" style="display:none; flex-direction:column; gap:6px; padding:9px 11px; background:var(--surface-2); border:1px solid var(--border); border-radius:6px;">
+          <div class="row-between" style="font-size:12px; gap:8px;">
+            <span id="dg-export-progress-msg" style="font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Iniciando exportación...</span>
+            <strong id="dg-export-progress-pct" style="color:var(--accent); font-variant-numeric:tabular-nums; flex-shrink:0;">0%</strong>
+          </div>
+          <div style="width:100%; height:10px; background:var(--surface); border:1px solid var(--border); border-radius:999px; overflow:hidden;">
+            <div id="dg-export-progress-bar" style="width:0%; height:100%; background:var(--accent); transition:width 0.2s ease;"></div>
+          </div>
+          <div class="row-between" style="font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums;">
+            <span id="dg-export-progress-elapsed">Transcurrido: 0s</span>
+            <span id="dg-export-progress-eta">ETA: calculando...</span>
+          </div>
+        </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="button" id="dg-export-cancel" class="btn">Cancel</button>
           <button type="button" id="dg-export-confirm" class="btn btn-primary">Generate PDF</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Matrix Alignment Check Modal (Front − Flip(Back) == 0) -->
+  <div id="dg-align-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 560px; max-width: 95vw;">
+      <div class="modal-header">
+        <span>✓ Verificación Matricial de Alineación (Front − Flip(Back))</span>
+        <button type="button" class="modal-close" id="dg-align-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
+        <div id="dg-align-status" style="padding:8px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface-2); font-size:12.5px; font-weight:600;">
+          Calculando resta matricial...
+        </div>
+        <div id="dg-align-stats" style="font-size:11.5px; color:var(--text-muted); font-variant-numeric:tabular-nums;"></div>
+        <div style="display:flex; justify-content:center; background:#090d16; border:1px solid var(--border); border-radius:6px; padding:8px;">
+          <img id="dg-align-diff-img" alt="Matrix Diff" style="max-height:46vh; max-width:100%; border-radius:4px; border:1px solid rgba(148,163,184,0.25);">
+        </div>
+        <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+          <button type="button" id="dg-align-zero-btn" class="btn btn-primary btn-sm" title="Activa Duplex Mirror y fija Back Offset X/Y = 0 para lograr 0 absoluto">Auto-calibrar a 0 Absoluto</button>
+          <button type="button" id="dg-align-ok-btn" class="btn btn-sm">Cerrar</button>
         </div>
       </div>
     </div>

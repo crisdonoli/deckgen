@@ -257,6 +257,8 @@ def build_deck_sheets(
                     progress_cb(done_count, len(unique_files), f"Renderizando cartas ({done_count}/{len(unique_files)})...")
 
         images = [rendered_cache[fp] for fp in slice_files]
+        if progress_cb:
+            progress_cb(len(unique_files), max(1, len(unique_files)), f"Componiendo {total_pages} hoja(s) de impresión...")
         sheets = generate_sheets(
             images,
             paper,

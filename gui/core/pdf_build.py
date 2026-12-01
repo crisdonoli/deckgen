@@ -20,8 +20,12 @@ def build_pdf(sheets: List[Image.Image], out_dir: str, filename: str = "sheets.p
     return out_path
 
 
-def image_to_standard_pdf(image_bytes: bytes, dest_path: str, dpi: int = DPI) -> str:
-    with Image.open(io.BytesIO(image_bytes)) as raw:
+def image_to_standard_pdf(image_source, dest_path: str, dpi: int = DPI) -> str:
+    if isinstance(image_source, (str, os.PathLike)):
+        src = image_source
+    else:
+        src = io.BytesIO(image_source)
+    with Image.open(src) as raw:
         image = raw.convert("RGB")
     scale = dpi / float(DPI)
     w = max(1, int(round(STANDARD_CARD_W_PX * scale)))

@@ -1,5 +1,5 @@
 from typing import Dict, List, Optional, Tuple
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from config import CARD_H_MM, CARD_W_MM, PAPER_SIZES
 from utils.conversions import mm_to_px, parse_hex, pt_to_px
@@ -177,15 +177,6 @@ def draw_cut_lines_on_canvas(
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
         paper, landscape, dpi, card_spacing
     )
-    if is_back and duplex_flip:
-        grid_w = cols * card_px[0] + (cols - 1) * gap_px
-        margin_x = paper_px[0] - margin_x - grid_w
-    if is_back:
-        off_x, off_y = back_offset_px(back_offset_mm, dpi)
-        margin_x += off_x
-        margin_y += off_y
-
-    draw = ImageDraw.Draw(canvas)
     mark_px = mm_to_px(mark_len, dpi)
     line_width = pt_to_px(thickness, dpi)
     line_color = parse_hex(color)
@@ -200,26 +191,40 @@ def draw_cut_lines_on_canvas(
     xs = sorted({margin_x + c * pitch_x for c in range(cols)} | {margin_x + c * pitch_x + card_px[0] for c in range(cols)})
     ys = sorted({margin_y + r * pitch_y for r in range(rows)} | {margin_y + r * pitch_y + card_px[1] for r in range(rows)})
 
-    if cut == "corners":
-        for x in xs:
+    def _draw_marks(target_draw: ImageDraw.ImageDraw, fill_color) -> None:
+        if cut == "corners":
+            for x in xs:
+                for y in ys:
+                    if y == margin_y:
+                        target_draw.line([(x, y), (x, min(y + mark_px, bottom))], fill=fill_color, width=line_width)
+                    elif y == bottom:
+                        target_draw.line([(x, max(y - mark_px, margin_y)), (x, y)], fill=fill_color, width=line_width)
+                    else:
+                        target_draw.line([(x, max(y - mark_px // 2, margin_y)), (x, min(y + mark_px // 2, bottom))], fill=fill_color, width=line_width)
+                    if x == margin_x:
+                        target_draw.line([(x, y), (min(x + mark_px, right), y)], fill=fill_color, width=line_width)
+                    elif x == right:
+                        target_draw.line([(max(x - mark_px, margin_x), y), (x, y)], fill=fill_color, width=line_width)
+                    else:
+                        target_draw.line([(max(x - mark_px // 2, margin_x), y), (min(x + mark_px // 2, right), y)], fill=fill_color, width=line_width)
+        else:
+            for x in xs:
+                target_draw.line([(x, margin_y), (x, bottom)], fill=fill_color, width=line_width)
             for y in ys:
-                if y == margin_y:
-                    draw.line([(x, y), (x, min(y + mark_px, bottom))], fill=line_color, width=line_width)
-                elif y == bottom:
-                    draw.line([(x, max(y - mark_px, margin_y)), (x, y)], fill=line_color, width=line_width)
-                else:
-                    draw.line([(x, max(y - mark_px // 2, margin_y)), (x, min(y + mark_px // 2, bottom))], fill=line_color, width=line_width)
-                if x == margin_x:
-                    draw.line([(x, y), (min(x + mark_px, right), y)], fill=line_color, width=line_width)
-                elif x == right:
-                    draw.line([(max(x - mark_px, margin_x), y), (x, y)], fill=line_color, width=line_width)
-                else:
-                    draw.line([(max(x - mark_px // 2, margin_x), y), (min(x + mark_px // 2, right), y)], fill=line_color, width=line_width)
-    else:
-        for x in xs:
-            draw.line([(x, margin_y), (x, bottom)], fill=line_color, width=line_width)
-        for y in ys:
-            draw.line([(margin_x, y), (right, y)], fill=line_color, width=line_width)
+                target_draw.line([(margin_x, y), (right, y)], fill=fill_color, width=line_width)
+
+    if not is_back:
+        _draw_marks(ImageDraw.Draw(canvas), line_color)
+        return canvas
+
+    # Draw cut marks in Front coordinates, mirror pixel-exact when duplex_flip is enabled,
+    # then composite shifted by back_offset so Front - mirror(Back) == 0 at every pixel.
+    overlay = Image.new("RGBA", paper_px, (0, 0, 0, 0))
+    _draw_marks(ImageDraw.Draw(overlay), (*line_color, 255))
+    if duplex_flip:
+        overlay = ImageOps.mirror(overlay)
+    off_x, off_y = back_offset_px(back_offset_mm, dpi)
+    canvas.paste(overlay, (off_x, off_y), overlay)
     return canvas
 
 
