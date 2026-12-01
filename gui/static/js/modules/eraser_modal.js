@@ -55,6 +55,9 @@ export class LayerEraserModal {
 
     this.undoStack = [];
     this.isDrawing = false;
+    this.isPanning = false;
+    this.panStart = null;
+    this.spaceHeld = false;
     this.startPt = null;
     this.lastPt = null;
     this.cursorPt = null;
@@ -79,11 +82,20 @@ export class LayerEraserModal {
     return this._checkerPattern;
   }
 
+  _updateCursor() {
+    if (!this.canvas) return;
+    const panMode = this.tool === 'pan' || this.spaceHeld;
+    const cur = this.isPanning ? 'grabbing' : (panMode ? 'grab' : 'crosshair');
+    this.canvas.style.cursor = cur;
+    if (this.stageWrap) this.stageWrap.style.cursor = this.isPanning ? 'grabbing' : (panMode ? 'grab' : '');
+  }
+
   _setTool(toolName) {
     this.tool = toolName || 'brush';
     this.toolButtons.forEach((btn) => {
       btn.classList.toggle('btn-primary', btn.dataset.eraserTool === this.tool);
     });
+    this._updateCursor();
     this.render();
   }
 
@@ -130,7 +142,7 @@ export class LayerEraserModal {
     });
 
     this.sizeInput?.addEventListener('input', () => {
-      this.brushSize = Math.max(4, Math.min(140, parseInt(this.sizeInput.value, 10) || 28));
+      this.brushSize = Math.max(1, Math.min(140, parseInt(this.sizeInput.value, 10) || 28));
       if (this.sizeValEl) this.sizeValEl.textContent = `${this.brushSize}px`;
       this.render();
     });
@@ -144,13 +156,19 @@ export class LayerEraserModal {
       this.render();
     });
 
-    this.zoomInBtn?.addEventListener('click', () => this._setZoom(this.zoom + 0.25));
-    this.zoomOutBtn?.addEventListener('click', () => this._setZoom(this.zoom - 0.25));
+    const zoomStep = (dir) => {
+      const z = this.zoom;
+      const step = z >= 5.0 ? 1.0 : (z >= 2.0 ? 0.5 : 0.25);
+      return z + dir * step;
+    };
+    this.zoomInBtn?.addEventListener('click', () => this._setZoom(zoomStep(1)));
+    this.zoomOutBtn?.addEventListener('click', () => this._setZoom(zoomStep(-1)));
     this.zoomResetBtn?.addEventListener('click', () => this._setZoom(1.0));
     this.stageWrap?.addEventListener('wheel', (e) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      this._setZoom(this.zoom + (e.deltaY < 0 ? 0.15 : -0.15));
+      const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+      this._setZoom(this.zoom * factor, { clientX: e.clientX, clientY: e.clientY });
     }, { passive: false });
 
     const ptFromEvent = (e) => {
@@ -162,8 +180,47 @@ export class LayerEraserModal {
       };
     };
 
+    const startPan = (e) => {
+      if (!this.stageWrap) return;
+      e.preventDefault();
+      this.isPanning = true;
+      this.panStart = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        scrollLeft: this.stageWrap.scrollLeft,
+        scrollTop: this.stageWrap.scrollTop,
+      };
+      this._updateCursor();
+    };
+
+    // Allow panning from anywhere in stageWrap via Pan tool, Space+Drag, Middle-click, or Right-click drag
+    this.stageWrap?.addEventListener('contextmenu', (e) => {
+      if (this.modal?.classList.contains('open')) e.preventDefault();
+    });
+    this.stageWrap?.addEventListener('pointerdown', (e) => {
+      const isPanGesture = e.button === 1 || e.button === 2 || (e.button === 0 && (this.tool === 'pan' || this.spaceHeld));
+      if (!isPanGesture) return;
+      startPan(e);
+      this.stageWrap.setPointerCapture?.(e.pointerId);
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!this.isPanning || !this.panStart || !this.stageWrap) return;
+      const dx = e.clientX - this.panStart.clientX;
+      const dy = e.clientY - this.panStart.clientY;
+      this.stageWrap.scrollLeft = this.panStart.scrollLeft - dx;
+      this.stageWrap.scrollTop = this.panStart.scrollTop - dy;
+    });
+    const endPan = () => {
+      if (!this.isPanning) return;
+      this.isPanning = false;
+      this.panStart = null;
+      this._updateCursor();
+    };
+    window.addEventListener('pointerup', endPan);
+    window.addEventListener('pointercancel', endPan);
+
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.tool === 'pan' || this.spaceHeld || this.isPanning) return;
       e.preventDefault();
       this._pushUndo();
       this.isDrawing = true;
@@ -180,6 +237,7 @@ export class LayerEraserModal {
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
+      if (this.isPanning || this.tool === 'pan' || this.spaceHeld) return;
       this.shiftHeld = Boolean(e.shiftKey);
       const pt = ptFromEvent(e);
       this.cursorPt = pt;
@@ -192,7 +250,7 @@ export class LayerEraserModal {
 
     const endStroke = (e) => {
       if (!this.isDrawing) return;
-      if (this.tool !== 'brush' && this.startPt && this.cursorPt) {
+      if (this.tool !== 'brush' && this.tool !== 'pan' && this.startPt && this.cursorPt) {
         const endPt = this._constrainEndPt(this.startPt, this.cursorPt, Boolean(e?.shiftKey || this.shiftHeld));
         this._commitShapeTool(this.startPt, endPt);
       }
@@ -212,22 +270,40 @@ export class LayerEraserModal {
 
     window.addEventListener('keydown', (e) => {
       if (!this.modal?.classList.contains('open')) return;
+      const tag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+      if (e.code === 'Space' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        e.preventDefault();
+        if (!this.spaceHeld) {
+          this.spaceHeld = true;
+          this._updateCursor();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         this.close();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         this.undoStroke();
+      } else if ((e.key === 'h' || e.key === 'H') && tag !== 'input' && tag !== 'textarea') {
+        e.preventDefault();
+        this._setTool(this.tool === 'pan' ? 'brush' : 'pan');
       } else if (e.key === '[') {
-        this.brushSize = Math.max(4, this.brushSize - 4);
+        this.brushSize = Math.max(1, this.brushSize - (this.brushSize <= 8 ? 1 : 4));
         if (this.sizeInput) this.sizeInput.value = String(this.brushSize);
         if (this.sizeValEl) this.sizeValEl.textContent = `${this.brushSize}px`;
         this.render();
       } else if (e.key === ']') {
-        this.brushSize = Math.min(140, this.brushSize + 4);
+        this.brushSize = Math.min(140, this.brushSize + (this.brushSize < 8 ? 1 : 4));
         if (this.sizeInput) this.sizeInput.value = String(this.brushSize);
         if (this.sizeValEl) this.sizeValEl.textContent = `${this.brushSize}px`;
         this.render();
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space' && this.spaceHeld) {
+        this.spaceHeld = false;
+        this._updateCursor();
       }
     });
   }
@@ -268,14 +344,48 @@ export class LayerEraserModal {
     mctx.restore();
   }
 
-  _setZoom(z) {
-    this.zoom = Math.max(0.6, Math.min(3.0, Math.round(z * 20) / 20));
+  _setZoom(z, focal = null) {
+    const prevZoom = this.zoom;
+    const nextZoom = Math.max(0.5, Math.min(10.0, Math.round(z * 20) / 20));
+    const stage = this.stageWrap;
+    let anchorFracX = 0.5;
+    let anchorFracY = 0.5;
+    let viewRelX = 0.5;
+    let viewRelY = 0.5;
+    let hadRect = false;
+
+    if (stage && this.canvas) {
+      const sRect = stage.getBoundingClientRect();
+      const cRect = this.canvas.getBoundingClientRect();
+      if (sRect.width > 10 && sRect.height > 10 && cRect.width > 10 && cRect.height > 10) {
+        const fx = focal ? focal.clientX : (sRect.left + sRect.width / 2);
+        const fy = focal ? focal.clientY : (sRect.top + sRect.height / 2);
+        anchorFracX = (fx - cRect.left) / cRect.width;
+        anchorFracY = (fy - cRect.top) / cRect.height;
+        viewRelX = fx - sRect.left;
+        viewRelY = fy - sRect.top;
+        hadRect = true;
+      }
+    }
+
+    this.zoom = nextZoom;
     if (this.zoomValEl) this.zoomValEl.textContent = `${Math.round(this.zoom * 100)}%`;
-    const baseH = Math.min(window.innerHeight * 0.64, 600);
+    const baseH = Math.min(window.innerHeight * 0.68, 660);
     const h = Math.round(baseH * this.zoom);
     const w = Math.round(h * (this.W / this.H));
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
+
+    if (stage && hadRect && Math.abs(nextZoom - prevZoom) > 0.001) {
+      // Preserve focal point under mouse cursor (or viewport center) after resizing
+      const newRect = this.canvas.getBoundingClientRect();
+      const sRect = stage.getBoundingClientRect();
+      const canvasOffsetInScrollX = stage.scrollLeft + (newRect.left - sRect.left);
+      const canvasOffsetInScrollY = stage.scrollTop + (newRect.top - sRect.top);
+      stage.scrollLeft = Math.max(0, Math.round(canvasOffsetInScrollX + anchorFracX * newRect.width - viewRelX));
+      stage.scrollTop = Math.max(0, Math.round(canvasOffsetInScrollY + anchorFracY * newRect.height - viewRelY));
+    }
+    this.render();
   }
 
   _pushUndo() {
@@ -352,12 +462,22 @@ export class LayerEraserModal {
     }
 
     this._setZoom(1.0);
+    this.isPanning = false;
+    this.spaceHeld = false;
+    this._updateCursor();
     this.modal.classList.add('open');
+    if (this.stageWrap) {
+      this.stageWrap.scrollLeft = 0;
+      this.stageWrap.scrollTop = 0;
+    }
     this.render();
   }
 
   close() {
     this.isDrawing = false;
+    this.isPanning = false;
+    this.panStart = null;
+    this.spaceHeld = false;
     this.startPt = null;
     this.cursorPt = null;
     this.modal?.classList.remove('open');
@@ -443,18 +563,19 @@ export class LayerEraserModal {
     }
 
     // 5. Live brush cursor ring (for Brush & Line width preview)
-    if (this.cursorPt && (this.tool === 'brush' || this.tool === 'line')) {
-      const r = Math.max(2, this.brushSize / 2);
+    if (this.cursorPt && !this.spaceHeld && (this.tool === 'brush' || this.tool === 'line')) {
+      const r = Math.max(1, this.brushSize / 2);
+      const ringScale = Math.max(1, this.zoom * 0.55);
       ctx.save();
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = Math.max(0.6, 2 / ringScale);
       ctx.beginPath();
       ctx.arc(this.cursorPt.x, this.cursorPt.y, r, 0, Math.PI * 2);
       ctx.stroke();
       ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-      ctx.lineWidth = 1;
+      ctx.lineWidth = Math.max(0.4, 1 / ringScale);
       ctx.beginPath();
-      ctx.arc(this.cursorPt.x, this.cursorPt.y, Math.max(1, r - 1.5), 0, Math.PI * 2);
+      ctx.arc(this.cursorPt.x, this.cursorPt.y, Math.max(0.5, r - 1.2 / ringScale), 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }

@@ -1,11 +1,30 @@
 import { iconSvg } from './icons.js?v=2';
 import { applyMaskToCanvas, drawArtInto, loadImageElement } from './crop_masks.js?v=3';
 import { createRecordingContext } from './canvas_recorder.js?v=1';
+import { getActiveRootDir } from './workspace_client.js?v=2';
+
+function resolveArtSrc(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^(data:|blob:)/i.test(s)) return s;
+  if (/^https?:\/\//i.test(s)) return `/api/art/proxy?url=${encodeURIComponent(s)}`;
+  if (/^\/(api|static|assets)\//i.test(s) || /^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+  const rootDir = getActiveRootDir() || '';
+  let rel = s.replace(/\\/g, '/');
+  const normRoot = rootDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normRoot && rel.startsWith(`${normRoot}/`)) {
+    rel = rel.slice(normRoot.length + 1);
+  }
+  rel = rel.replace(/^(\.\/|\/)+/, '');
+  if (!rel) return '';
+  return `/api/card-builder/art-file?root_dir=${encodeURIComponent(rootDir)}&rel=${encodeURIComponent(rel)}`;
+}
 
 const LAYER_LABELS = {
   background: 'Frame',
   pinlines: 'Pinlines',
   title_box: 'Title Box',
+  nickname_box: 'Nickname Bar',
   type_box: 'Type Box',
   textbox: 'Ability Textbox',
   art: 'Artwork',
@@ -14,6 +33,86 @@ const LAYER_LABELS = {
   border: 'Border',
   pt_box: 'P/T Box',
 };
+
+const NICKNAME_BAR_TEMPLATES = new Set([
+  'M15Regular',
+  'M15Extended',
+  'M15Borderless',
+  'Adventure',
+  'SagaRegular',
+  'Class',
+  'ModalRegular',
+  'ModalShort',
+  'TransformRegular',
+  'TokenRegular',
+  'TokenTall',
+  'TokenShort',
+  'TokenTextless',
+  'PlaneswalkerRegular',
+  'PlaneswalkerTall',
+]);
+
+export function isPlaneswalkerTemplate(face = null, card = null) {
+  const tpl = String(face?.template || card?.frame_components?.style || '').trim();
+  return tpl === 'PlaneswalkerRegular' || tpl === 'PlaneswalkerTall';
+}
+
+export function supportsNicknameBar(face = null, card = null) {
+  const tpl = String(face?.template || card?.frame_components?.style || 'M15Regular').trim();
+  return NICKNAME_BAR_TEMPLATES.has(tpl);
+}
+
+export function isNicknameBarActive(card, face = null) {
+  if (!card || card.hide_card_text) return false;
+  if (!String(card.official_name || '').trim()) return false;
+  const hidden = normalizeHiddenLayers(card.hidden_layers);
+  if (hidden.nickname_box) return false;
+  return supportsNicknameBar(face, card);
+}
+
+export function resolveNicknameBarUrl(card, face = null) {
+  const explicit = String(card?.frame_components?.nickname_box || '').trim();
+  if (explicit) return explicit;
+
+  const bgUrl = decodeURIComponent(String(card?.frame_components?.background || '')).toLowerCase();
+  const stem = (bgUrl.split('/').pop() || '').replace(/\.[a-z0-9]+$/i, '');
+  let code = '';
+
+  // Single-letter or Frame<X> suffixes (w, u, b, r, g, m, a, l, c)
+  const singleMatch = stem.match(/^(?:.*frame)?([wubrgmalc])(?:regular|textless)?$/i);
+  if (singleMatch) {
+    code = singleMatch[1].toUpperCase();
+  } else if (/^[wubrg]{2}$/i.test(stem) || /^l[wubrgm]$/i.test(stem) || /gold|multi/i.test(stem)) {
+    code = 'M';
+  } else if (/white/i.test(stem)) code = 'W';
+  else if (/blue/i.test(stem)) code = 'U';
+  else if (/black/i.test(stem)) code = 'B';
+  else if (/red/i.test(stem)) code = 'R';
+  else if (/green/i.test(stem)) code = 'G';
+  else if (/artifact|vehicle/i.test(stem)) code = 'A';
+  else if (/land/i.test(stem)) code = 'L';
+  else if (/colorless|eldrazi/i.test(stem)) code = 'C';
+
+  if (!code) {
+    const mat = String(face?.taxonomy?.frame_texture_material || '').toLowerCase();
+    const matMap = {
+      white_marble: 'W',
+      blue_water: 'U',
+      black_swamp: 'B',
+      red_volcanic: 'R',
+      green_bark: 'G',
+      gold_metallic: 'M',
+      artifact_steel_modern: 'A',
+      artifact_brown_retro: 'A',
+      vehicle_bronze_riveted: 'A',
+      land_neutral: 'L',
+      colorless_stone: 'C',
+    };
+    code = matMap[mat] || 'A';
+  }
+
+  return `/assets/resources/frames/m15/nickname/addons/m15NicknameTitle${code}.png`;
+}
 
 // Sub-components extracted from the base frame PNG via Card Conjurer masks
 // (or geometric rounded-rect fallbacks) when Split Frame Components (Pop-Out) is active.
@@ -120,6 +219,10 @@ export function getDefaultLayerCropRect(key, card = null, face = null) {
     return { x: r.x, y: r.y, w: r.w, h: r.h };
   }
   if (base === 'crown') return { x: 36, y: 14, w: 678, h: 112 };
+  if (base === 'nickname_box') {
+    const pw = isPlaneswalkerTemplate(face, card);
+    return { x: 58, y: pw ? 95 : 110, w: 634, h: 46 };
+  }
   if (base === 'pt_box') return { x: 560, y: 920, w: 162, h: 86 };
   if (base === 'name_box') return { x: 318, y: 924, w: 114, h: 66 };
   if (base === 'art') {
@@ -136,6 +239,7 @@ const FRAME_SLOT_ROLES = {
   background: 'base_frame',
   pinlines: 'base_frame',
   title_box: 'base_frame',
+  nickname_box: 'nickname_box',
   type_box: 'base_frame',
   textbox: 'base_frame',
   name_box: 'stamp',
@@ -154,6 +258,7 @@ const COLORABLE_FRAME_KEYS = new Set([
   'background',
   'pinlines',
   'title_box',
+  'nickname_box',
   'type_box',
   'textbox',
   'name_box',
@@ -166,8 +271,9 @@ export const DEFAULT_LAYER_ORDER = [
   'art',
   'background',
   'pinlines',
-  'crown',
   'title_box',
+  'nickname_box',
+  'crown',
   'type_box',
   'textbox',
   'border',
@@ -191,9 +297,26 @@ export function normalizeLayerOrder(rawOrder) {
     else order.push(key);
   };
   insertAfter('pinlines', ['background']);
-  insertAfter('title_box', ['crown', 'pinlines', 'background']);
-  insertAfter('type_box', ['title_box', 'crown', 'background']);
-  insertAfter('textbox', ['type_box', 'title_box', 'crown', 'background']);
+  insertAfter('title_box', ['pinlines', 'background']);
+  // Ensure title_box precedes crown on legacy orders so nickname_box sits cleanly between title_box and crown
+  const hadNickname = order.includes('nickname_box');
+  if (!hadNickname) {
+    const crIdx = order.indexOf('crown');
+    const tbIdx = order.indexOf('title_box');
+    if (crIdx >= 0 && tbIdx > crIdx) {
+      order.splice(tbIdx, 1);
+      order.splice(crIdx, 0, 'title_box');
+    }
+    const newCrIdx = order.indexOf('crown');
+    const newTbIdx = order.indexOf('title_box');
+    if (newCrIdx >= 0 && (newTbIdx < 0 || newTbIdx < newCrIdx)) {
+      order.splice(newCrIdx, 0, 'nickname_box');
+    } else {
+      insertAfter('nickname_box', ['title_box', 'pinlines', 'background']);
+    }
+  }
+  insertAfter('type_box', ['crown', 'nickname_box', 'title_box', 'background']);
+  insertAfter('textbox', ['type_box', 'crown', 'nickname_box', 'title_box', 'background']);
   DEFAULT_LAYER_ORDER.forEach((k) => { if (!order.includes(k)) order.push(k); });
   return order;
 }
@@ -206,7 +329,7 @@ export function applyPopOutOrder(card, enabled) {
   if (enabled) {
     // Place Artwork above Frame, Pinlines, Crown, Title Box & Type Box,
     // while keeping Ability Textbox, Border, Holo Stamp & P/T Box on top by default.
-    const behindArt = ['background', 'pinlines', 'crown', 'title_box', 'type_box'];
+    const behindArt = ['background', 'pinlines', 'title_box', 'nickname_box', 'crown', 'type_box'];
     const tbIdx = withoutArt.indexOf('textbox');
     const behindEnd = behindArt.reduce((m, k) => Math.max(m, withoutArt.indexOf(k)), -1);
     let insertIdx = tbIdx >= 0 ? tbIdx : (behindEnd >= 0 ? behindEnd + 1 : withoutArt.length);
@@ -341,7 +464,107 @@ function normalizeHiddenLayers(raw) {
   return {};
 }
 
-// Text colour a template declares for a line in frame_layouts.json (e.g. M15Extended's type
+export function resolveTitleAndOfficialLayout(card, face = null) {
+  const defColor = defaultTextColorForFace(face);
+  const L = card?.layout || {};
+  const rawTitle = L.title || { x: 64, y: 90, max_w: 490, font_size: 36, color: defColor };
+  const rawOff = L.official_title || {};
+  const rawOfficialStr = String(card?.official_name || '').trim();
+  const cleanOfficial = rawOfficialStr.replace(/^\((.*)\)$/, '$1').trim();
+  const hasOfficial = Boolean(cleanOfficial);
+  const useNicknameBar = hasOfficial && isNicknameBarActive(card, face);
+  const isPw = isPlaneswalkerTemplate(face, card);
+
+  let titleEff = {
+    x: Number(rawTitle.x ?? 64),
+    y: Number(rawTitle.y ?? 90),
+    max_w: Number(rawTitle.max_w ?? 490),
+    font_size: Number(rawTitle.font_size ?? 36),
+    color: rawTitle.color || defColor,
+  };
+
+  if (!hasOfficial) {
+    return {
+      hasOfficial: false,
+      useNicknameBar: false,
+      title: titleEff,
+      official: null,
+    };
+  }
+
+  if (useNicknameBar) {
+    const otSize = rawOff._custom_size && Number.isFinite(Number(rawOff.font_size))
+      ? Number(rawOff.font_size)
+      : 20;
+    const defaultY = isPw ? 124 : 139;
+    const offEff = rawOff._custom_pos
+      ? {
+          x: Number(rawOff.x ?? 98),
+          y: Number(rawOff.y ?? defaultY),
+          max_w: Number(rawOff.max_w ?? 554),
+          font_size: otSize,
+          align: rawOff.align || 'center',
+        }
+      : {
+          x: 98,
+          y: defaultY,
+          max_w: 554,
+          font_size: otSize,
+          align: 'center',
+        };
+    return {
+      hasOfficial: true,
+      useNicknameBar: true,
+      title: titleEff,
+      official: {
+        ...offEff,
+        color: rawOff._custom_color && rawOff.color ? rawOff.color : '#f2f2f2',
+        italic: rawOff.italic !== false,
+        displayText: cleanOfficial,
+      },
+    };
+  }
+
+  // Fallback Mode (no Nickname Bar): shift Title slightly up and place smaller italic (Official Name) cleanly inside Title Box
+  if (!rawTitle._custom_pos) {
+    titleEff = {
+      ...titleEff,
+      y: titleEff.y - 9,
+      font_size: Math.min(titleEff.font_size, 33),
+    };
+  }
+  const otSize = rawOff._custom_size && Number.isFinite(Number(rawOff.font_size))
+    ? Number(rawOff.font_size)
+    : 17;
+  const fallbackY = titleEff.y + Math.round(otSize * 0.95) + 5;
+  const offEff = rawOff._custom_pos
+    ? {
+        x: Number(rawOff.x ?? titleEff.x + 1),
+        y: Number(rawOff.y ?? fallbackY),
+        max_w: Number(rawOff.max_w ?? titleEff.max_w),
+        font_size: otSize,
+        align: rawOff.align || 'left',
+      }
+    : {
+        x: titleEff.x + 1,
+        y: fallbackY,
+        max_w: titleEff.max_w,
+        font_size: otSize,
+        align: 'left',
+      };
+
+  return {
+    hasOfficial: true,
+    useNicknameBar: false,
+    title: titleEff,
+    official: {
+      ...offEff,
+      color: rawOff._custom_color && rawOff.color ? rawOff.color : titleEff.color,
+      italic: rawOff.italic !== false,
+      displayText: `(${cleanOfficial})`,
+    },
+  };
+}
 // line is "white"), as a hex colour; '' when it declares none.
 function templateTextColor(face, boundsKey, bounds) {
   const named = { white: '#ffffff', black: '#111111' };
@@ -412,11 +635,12 @@ export function buildLayoutFromProjectFace(face) {
       color: defColor,
     },
     official_title: {
-      x: Math.round((Number(tb.x || 125) + 4) / 2),
-      y: Math.round((titleTopY + titleSize * 1.45) / 2),
-      max_w: Math.round(Number(tb.max_w || tb.width || tb.w || 980) / 2),
-      font_size: 22,
-      color: defColor,
+      x: 98,
+      y: isPlaneswalkerTemplate(face, null) ? 124 : 139,
+      max_w: 554,
+      font_size: 20,
+      color: '#f2f2f2',
+      italic: true,
     },
     mana_cost: {
       x: Math.round(manaRightX / 2),
@@ -1105,7 +1329,9 @@ export class LayerManager {
       const hasCarousel = carouselItems.length > 0;
       const resolvedUrl = FRAME_DERIVED_LAYERS.has(baseKey)
         ? (card.frame_components?.[key] || card.frame_components?.[baseKey] || card.frame_components?.background || '')
-        : (card.frame_components?.[key] || (isDup ? card.frame_components?.[baseKey] : '') || '');
+        : (baseKey === 'nickname_box'
+            ? (String(card.official_name || '').trim() ? resolveNicknameBarUrl(card, null) : '')
+            : (card.frame_components?.[key] || (isDup ? card.frame_components?.[baseKey] : '') || ''));
       const isEmptyFrame = !isShape && baseKey !== 'art' && !resolvedUrl;
       card.layer_eraser_masks = card.layer_eraser_masks || {};
       const isHidden = Boolean(card.hidden_layers[key]) || isEmptyFrame;
@@ -1979,13 +2205,21 @@ function drawPlaneswalkerBackdrop(ctx, face, width, height) {
   ctx.restore();
 }
 
-function drawSingleComponentImage(ctx, source, img, role, width, height) {
+function drawSingleComponentImage(ctx, source, img, role, width, height, yBaseOverride = null) {
   const iw = img.naturalWidth || img.width || width;
   const ih = img.naturalHeight || img.height || height;
   const aspect = ih ? iw / ih : 1;
   const cardAspect = width / height;
   if (Math.abs(aspect - cardAspect) <= 0.04) {
     ctx.drawImage(source, 0, 0, width, height);
+  } else if (role === 'nickname_box') {
+    const scale = width / 1500;
+    const tw = Math.round(iw * scale);
+    const th = Math.round(ih * scale);
+    const x = Math.round((width - tw) / 2);
+    const yb = yBaseOverride !== null ? Number(yBaseOverride) : 89;
+    const y = Math.round(yb * (height / 2100));
+    ctx.drawImage(source, x, y, tw, th);
   } else if (role === 'crown') {
     const scale = iw > width ? width / 2010 : 1;
     const tw = Math.round(iw * scale);
@@ -2190,19 +2424,23 @@ function drawManaCostRow(ctx, manaStr, rightX, topY, size, symbolImgMap) {
   return totalW;
 }
 
-function drawSingleLineShrunk(ctx, text, fontFamily, targetSize, geometry, defaultW, colorHex) {
+function drawSingleLineShrunk(ctx, text, fontFamily, targetSize, geometry, defaultW, colorHex, fontOpts = null) {
   if (!text) return;
   const x = Number(geometry?.x || 0);
   const y = Number(geometry?.y || 0);
   const maxW = Number(geometry?.max_w || geometry?.width || geometry?.w || defaultW);
   const align = geometry?.align || 'left';
   let size = Number(targetSize || 64);
+  const stylePrefix = fontOpts?.italic
+    ? (fontOpts?.weight === 'bold' ? 'italic bold' : 'italic')
+    : (fontOpts?.weight === 'normal' ? '' : 'bold');
+  const buildCssFont = (sz) => `${stylePrefix ? stylePrefix + ' ' : ''}${sz}px ${fontFamily}`;
 
   ctx.save();
-  ctx.font = `bold ${size}px ${fontFamily}`;
-  while (size > 20 && ctx.measureText(String(text)).width > maxW) {
+  ctx.font = buildCssFont(size);
+  while (size > 16 && ctx.measureText(String(text)).width > maxW) {
     size -= 2;
-    ctx.font = `bold ${size}px ${fontFamily}`;
+    ctx.font = buildCssFont(size);
   }
   const lineW = ctx.measureText(String(text)).width;
   let drawX = x;
@@ -2975,6 +3213,23 @@ export function buildFrameExportSpec(card, face = null, size = { width: 1500, he
     if (key === 'background' && !split) {
       layers.push({ key: 'pw_backdrop', ops: recordPlaneswalkerBackdrop(face, width, height) });
     }
+    if (base === 'nickname_box') {
+      if (!isNicknameBarActive(card, face)) continue;
+      const nUrl = fc[key] || resolveNicknameBarUrl(card, face);
+      const opacity = opacities[key] ?? 1.0;
+      if (!nUrl || opacity <= 0.01) continue;
+      layers.push({
+        key,
+        url: nUrl,
+        role: 'nickname_box',
+        y_base: isPlaneswalkerTemplate(face, card) ? 59 : 89,
+        opacity,
+        tint: validHex(colors[key]),
+        crop: scaledCrop(key),
+        eraser_mask: card.layer_eraser_masks?.[key] || undefined,
+      });
+      continue;
+    }
     if (hidden[key]) continue;
     const url = fc[key] || fc[base];
     const opacity = opacities[key] ?? 1.0;
@@ -3089,9 +3344,9 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
     const art = face?.art_layer;
     const rawArtUrl = card?.custom_art_data || card?.art_crop_url || art?.url;
     if (!rawArtUrl) return;
-    const artUrl = /^https?:\/\//i.test(rawArtUrl)
-      ? `/api/art/proxy?url=${encodeURIComponent(rawArtUrl)}`
-      : rawArtUrl;
+    const artUrl = typeof opts.resolveArtUrl === 'function'
+      ? opts.resolveArtUrl(rawArtUrl)
+      : resolveArtSrc(rawArtUrl);
     const artImg = await loadImageElement(artUrl);
     if (!artImg) {
       result.skipped.push(artUrl);
@@ -3211,9 +3466,13 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
         continue;
       }
       if (key === 'background' && !splitFrame) drawPlaneswalkerBackdrop(ctx, face, width, height);
-      if (hidden[key]) continue;
+      if (base === 'nickname_box' && !onlyKey && !isNicknameBarActive(card, face)) continue;
+      if (hidden[key] && !onlyKey) continue;
       const op = opacities[key] ?? 1.0;
-      const url = card.frame_components[key] || card.frame_components[base];
+      const url = base === 'nickname_box'
+        ? (card.frame_components[key] || resolveNicknameBarUrl(card, face))
+        : (card.frame_components[key] || card.frame_components[base]);
+      const compYBase = base === 'nickname_box' ? (isPlaneswalkerTemplate(face, card) ? 59 : 89) : null;
       if (op <= 0.01 || !url) continue;
       const img = await loadImageElement(url);
       if (!img) {
@@ -3228,7 +3487,7 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
       if (needsBgExclude || hasEr) {
         const exSig = needsBgExclude ? excludeMasks.map(_maskSpecSig).join(';') : '';
         const erUrl = hasEr ? (eraserMasks[key] || '') : '';
-        const bmKey = `S|${width}x${height}|${slotToRole[base] || base}|${url}|${tintHex}|${exSig}|${_eraserSig(erUrl)}`;
+        const bmKey = `S|${width}x${height}|${slotToRole[base] || base}|${compYBase ?? ''}|${url}|${tintHex}|${exSig}|${_eraserSig(erUrl)}`;
         let scratch = _layerCacheGet(bmKey);
         if (!scratch) {
           const source = tintHex ? tintImageElement(img, tintHex) : img;
@@ -3236,7 +3495,7 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
           scratch.width = width;
           scratch.height = height;
           const sctx = scratch.getContext('2d');
-          drawSingleComponentImage(sctx, source, img, slotToRole[base] || base, width, height);
+          drawSingleComponentImage(sctx, source, img, slotToRole[base] || base, width, height, compYBase);
           if (needsBgExclude) {
             sctx.save();
             sctx.globalCompositeOperation = 'destination-out';
@@ -3256,7 +3515,7 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
         ctx.save();
         applyCropClip(ctx, key);
         ctx.globalAlpha = onlyKey ? 1.0 : op;
-        drawSingleComponentImage(ctx, source, img, slotToRole[base] || base, width, height);
+        drawSingleComponentImage(ctx, source, img, slotToRole[base] || base, width, height, compYBase);
         ctx.restore();
       }
       result.layers += 1;
@@ -3320,6 +3579,7 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
       width, height,
       face?.template || '',
       Boolean(card?.hide_card_text),
+      isNicknameBarActive(card, face),
       card?.name || '', card?.official_name || '', card?.mana_cost || '',
       card?.type_line || '', card?.oracle_text || '', card?.flavor_text || '',
       card?.power ?? '', card?.toughness ?? '', card?.artist || '',
@@ -3433,15 +3693,18 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
       drawManaCostRow(ctx, manaText, manaRightX, manaY, manaSize, symbolImgMap);
     }
 
+    const titleAndOff = resolveTitleAndOfficialLayout(card, face);
+
     if (titleText) {
-      const titleSize = L?.title?.font_size
-        ? Math.round(Number(L.title.font_size) * sx)
+      const tEff = titleAndOff.title;
+      const titleSize = tEff?.font_size
+        ? Math.round(Number(tEff.font_size) * sx)
         : Number(tl.title?.bounds?.size || 74);
-      const titleBounds = L?.title
+      const titleBounds = tEff
         ? {
-            x: Math.round(Number(L.title.x || 62) * sx),
-            y: Math.round(Number(L.title.y || 90) * sy - titleSize * 0.85),
-            max_w: Math.round(Number(L.title.max_w || 490) * sx),
+            x: Math.round(Number(tEff.x || 62) * sx),
+            y: Math.round(Number(tEff.y || 90) * sy - titleSize * 0.85),
+            max_w: Math.round(Number(tEff.max_w || 490) * sx),
             size: titleSize,
           }
         : { ...(tl.title?.bounds || { x: 125, y: 110, w: 980, size: 74 }) };
@@ -3449,22 +3712,33 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
         const availW = Math.max(300, manaRightX - manaTokens.length * (manaSize + 6) - Number(titleBounds.x || 125) - 20);
         titleBounds.max_w = Math.min(Number(titleBounds.max_w || titleBounds.width || titleBounds.w || 980), availW);
       }
-      const titleColor = L?.title?.color || defColor;
+      const titleColor = tEff?.color || defColor;
       drawSingleLineShrunk(ctx, titleText, '"BelerenLocal", Georgia, serif', titleSize, titleBounds, 980, titleColor);
     }
 
-    const officialTitle = (card?.official_name || '').trim();
-    if (officialTitle) {
-      const otSize = L?.official_title?.font_size ? Math.round(Number(L.official_title.font_size) * sx) : 44;
-      const otBounds = L?.official_title
-        ? {
-            x: Math.round(Number(L.official_title.x || 62) * sx),
-            y: Math.round(Number(L.official_title.y || 114) * sy - otSize * 0.85),
-            max_w: Math.round(Number(L.official_title.max_w || 490) * sx),
-          }
-        : { x: Number(tl.title?.bounds?.x || 125), y: Number(tl.title?.bounds?.y || 110) + 92, max_w: 980 };
-      const otColor = L?.official_title?.color || '#f2f2f2';
-      drawSingleLineShrunk(ctx, `(${officialTitle})`, '"MPlantinLocal", Georgia, serif', otSize, otBounds, 980, otColor);
+    if (titleAndOff.hasOfficial && titleAndOff.official) {
+      const oEff = titleAndOff.official;
+      const otSize = Math.round(Number(oEff.font_size || 20) * sx);
+      const otBounds = {
+        x: Math.round(Number(oEff.x || 98) * sx),
+        y: Math.round(Number(oEff.y || 139) * sy - otSize * 0.85),
+        max_w: Math.round(Number(oEff.max_w || 554) * sx),
+        align: oEff.align || 'center',
+      };
+      if (!titleAndOff.useNicknameBar && manaTokens.length > 0) {
+        const availW = Math.max(260, manaRightX - manaTokens.length * (manaSize + 6) - Number(otBounds.x || 125) - 20);
+        otBounds.max_w = Math.min(otBounds.max_w, availW);
+      }
+      drawSingleLineShrunk(
+        ctx,
+        oEff.displayText,
+        '"MPlantinLocal", Georgia, serif',
+        otSize,
+        otBounds,
+        980,
+        oEff.color || '#f2f2f2',
+        { italic: oEff.italic !== false, weight: 'normal' }
+      );
     }
 
     if (typeText) {
@@ -3703,9 +3977,7 @@ export async function prepareLayerDragSession(face, card, targetKey, opts = {}) 
   if (targetKey === 'art') {
     const rawArtUrl = card?.custom_art_data || card?.art_crop_url || face?.art_layer?.url;
     if (rawArtUrl) {
-      const artUrl = /^https?:\/\//i.test(rawArtUrl)
-        ? `/api/art/proxy?url=${encodeURIComponent(rawArtUrl)}`
-        : rawArtUrl;
+      const artUrl = resolveArtSrc(rawArtUrl);
       artImg = await loadImageElement(artUrl);
     }
     const erUrl = card?.layer_eraser_masks?.[targetKey];

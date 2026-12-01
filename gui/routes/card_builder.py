@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 import httpx
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from config import DATA_DIR, FRAMES_DIR, SHARED_DIR
@@ -250,6 +250,7 @@ def _build_symbols_payload() -> Dict[str, Any]:
     set_map: Dict[str, str] = {}
     frames_by_role: Dict[str, list] = {
         "background": [],
+        "nickname_box": [],
         "name_box": [],
         "crown": [],
         "border": [],
@@ -260,6 +261,7 @@ def _build_symbols_payload() -> Dict[str, Any]:
         "pt_box": {},
         "border": {},
         "stamp": {},
+        "nickname_box": {},
     }
 
     mana_files = scan_shared_folder("mana_symbol")
@@ -381,6 +383,42 @@ def _build_symbols_payload() -> Dict[str, Any]:
     for slot, entries in bucket_items.items():
         entries.sort(key=lambda x: (x[0], x[1]))
         frames_by_role[slot] = [item for _, _, item in entries]
+
+    nickname_specs = [
+        ("W", "white_marble", "White Nickname Bar"),
+        ("U", "blue_water", "Blue Nickname Bar"),
+        ("B", "black_swamp", "Black Nickname Bar"),
+        ("R", "red_volcanic", "Red Nickname Bar"),
+        ("G", "green_bark", "Green Nickname Bar"),
+        ("M", "gold_metallic", "Multicolored Nickname Bar"),
+        ("A", "artifact_steel_modern", "Artifact Nickname Bar"),
+        ("L", "land_neutral", "Land Nickname Bar"),
+        ("C", "colorless_stone", "Colorless Nickname Bar"),
+    ]
+    for code, mat, lbl in nickname_specs:
+        rel_fn = f"m15/nickname/addons/m15NicknameTitle{code}.png"
+        if frame_file_path(rel_fn).is_file():
+            n_url = frame_url(rel_fn)
+            defaults_by_material["nickname_box"][mat] = n_url
+            frames_by_role["nickname_box"].append({
+                "id": f"m15NicknameTitle{code}",
+                "filename": rel_fn,
+                "rel_path": n_url,
+                "url": n_url,
+                "label": lbl,
+                "name": lbl,
+                "asset_role": "nickname_box",
+                "frame_era": "2015",
+                "layout": "normal",
+                "structural": "",
+                "box_variant": "",
+                "crown_style": "",
+                "showcase_style": "nickname",
+                "material": mat,
+                "border_color": "",
+                "non_official_category": "official_mtg",
+                "template": None,
+            })
 
     layouts_data = load_frame_layouts() or {}
     templates = layouts_data.get("templates") or {}
@@ -712,6 +750,47 @@ async def api_cb_asset(key: str):
     return FileResponse(path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
+_ART_UPLOAD_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_ART_CONTENT_TYPE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+
+
+@router.post("/upload-art")
+async def api_cb_upload_art(file: UploadFile = File(...), root_dir: str = Form(...)):
+    root_dir = (root_dir or "").strip()
+    if not root_dir or not os.path.isdir(root_dir):
+        raise HTTPException(status_code=400, detail="Invalid active project.")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file.")
+    ext = os.path.splitext(os.path.basename(file.filename or ""))[1].lower()
+    if ext not in _ART_UPLOAD_EXTS:
+        ext = _ART_CONTENT_TYPE_EXT.get((file.content_type or "").lower(), "")
+    if not ext:
+        raise HTTPException(status_code=400, detail="Unsupported image type.")
+    name = safe_card_filename(os.path.splitext(os.path.basename(file.filename or "art"))[0]) + ext
+    art_dir = os.path.join(root_dir, "art")
+    os.makedirs(art_dir, exist_ok=True)
+    with open(os.path.join(art_dir, name), "wb") as handle:
+        handle.write(data)
+    return {"rel_path": f"art/{name}"}
+
+
+@router.get("/art-file")
+async def api_cb_art_file(root_dir: str, rel: str):
+    root = os.path.abspath(root_dir or "")
+    rel_clean = (rel or "").replace("\\", "/").lstrip("/")
+    target = os.path.abspath(os.path.join(root, rel_clean))
+    try:
+        inside = os.path.commonpath([root, target]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise HTTPException(status_code=403, detail="Path outside project.")
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="Art not found.")
+    return FileResponse(target, headers={"Cache-Control": "no-store"})
+
+
 _ASSET_URL_PREFIX = "/api/card-builder/asset/"
 _ART_PROXY_PATH = "/api/art/proxy"
 
@@ -726,9 +805,9 @@ def _decode_data_url(data_url: str) -> bytes:
         raise HTTPException(status_code=400, detail="dataURL inválida.")
 
 
-def _resolve_art_ref(ref):
+def _resolve_art_ref(ref, root_dir=None):
     """Turn the art URL the Card Builder shows into something the renderer can load:
-    image bytes (data URL), a cached local file, or a remote http(s) URL."""
+    image bytes (data URL), a cached local file, a project-relative path, or a remote http(s) URL."""
     raw = str(ref or "").strip()
     if not raw:
         return None
@@ -743,10 +822,41 @@ def _resolve_art_ref(ref):
     if parsed.path == _ART_PROXY_PATH:
         target = (urllib.parse.parse_qs(parsed.query).get("url") or [""])[0]
         return target if urllib.parse.urlsplit(target).scheme in ("http", "https") else None
+    if parsed.path == "/api/card-builder/art-file":
+        qs = urllib.parse.parse_qs(parsed.query)
+        q_root = (qs.get("root_dir") or [root_dir or ""])[0]
+        q_rel = (qs.get("rel") or [""])[0].replace("\\", "/").lstrip("/")
+        if q_root and q_rel:
+            root_abs = os.path.abspath(q_root)
+            cand = os.path.abspath(os.path.join(root_abs, q_rel))
+            try:
+                if os.path.commonpath([root_abs, cand]) == root_abs and os.path.isfile(cand):
+                    return cand
+            except ValueError:
+                pass
+        return None
+    if not parsed.scheme and root_dir:
+        root_abs = os.path.abspath(root_dir)
+        norm = raw.replace("\\", "/")
+        if norm.startswith(("/api/", "/static/", "/assets/")):
+            return None
+        # Allow either an absolute path inside root_dir or a root-relative path (with or without leading '/')
+        candidates = []
+        if os.path.isabs(raw):
+            candidates.append(os.path.abspath(raw))
+        rel_clean = norm.lstrip("/")
+        if rel_clean:
+            candidates.append(os.path.abspath(os.path.join(root_abs, rel_clean)))
+        for cand in candidates:
+            try:
+                if os.path.commonpath([root_abs, cand]) == root_abs and os.path.isfile(cand):
+                    return cand
+            except ValueError:
+                continue
     return None
 
 
-def _prepare_frame_spec(frame_spec):
+def _prepare_frame_spec(frame_spec, root_dir=None):
     """Validate the client's frame spec and resolve its art URL server-side."""
     if not isinstance(frame_spec, dict) or not isinstance(frame_spec.get("layers"), list):
         return None
@@ -756,7 +866,7 @@ def _prepare_frame_spec(frame_spec):
         if not isinstance(layer, dict):
             continue
         if layer.get("key") == "art":
-            layer = {**layer, "source": _resolve_art_ref(layer.get("url"))}
+            layer = {**layer, "source": _resolve_art_ref(layer.get("url"), root_dir)}
         elif isinstance(layer.get("ops"), list):
             layer = {**layer, "ops": [_prepare_canvas_op(op) for op in layer["ops"] if isinstance(op, dict)]}
         layers.append(layer)
@@ -792,9 +902,9 @@ def _export_scale(payload: dict) -> tuple:
     return dpi, dpi / float(_NATIVE_EXPORT_DPI)
 
 
-def _with_frame_spec(recipe: dict, frame_spec) -> dict:
+def _with_frame_spec(recipe: dict, frame_spec, root_dir=None) -> dict:
     """Attach the Card Builder's frame layers to the face the renderer will draw (the first one)."""
-    spec = _prepare_frame_spec(frame_spec)
+    spec = _prepare_frame_spec(frame_spec, root_dir)
     if spec is None or not recipe.get("recipes"):
         return recipe
     recipe = dict(recipe)
@@ -802,11 +912,11 @@ def _with_frame_spec(recipe: dict, frame_spec) -> dict:
     return recipe
 
 
-def _face_recipe(recipe: dict, face_index: int, frame_spec) -> dict:
+def _face_recipe(recipe: dict, face_index: int, frame_spec, root_dir=None) -> dict:
     """The recipe reduced to one face (render_recipe draws the first), with its frame spec."""
     recipes = recipe.get("recipes") or []
     chosen = [r for r in recipes if (r.get("face_index") or 0) == face_index] or recipes[:1]
-    return _with_frame_spec({**recipe, "recipes": chosen}, frame_spec)
+    return _with_frame_spec({**recipe, "recipes": chosen}, frame_spec, root_dir)
 
 
 def _face_specs(raw) -> Dict[int, Any]:
@@ -873,7 +983,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
             is_back = double_faced and face_index == face_indexes[1]
             out_dir, suffix = (back_dir, back_suffix) if is_back else (front_dir, "")
             out_path = os.path.join(out_dir, f"{stem}{suffix}.{export_format}")
-            recipe = _face_recipe(project["recipe"], face_index, specs.get(face_index))
+            recipe = _face_recipe(project["recipe"], face_index, specs.get(face_index), root_dir)
             if export_format == "pdf":
                 card_image_to_pdf(render_recipe(recipe, scale=scale)["png"], out_path)
             else:
@@ -895,7 +1005,8 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
 
 @router.post("/export")
 async def api_cb_export(payload: Dict[str, Any] = Body(...)):
-    project = load_project_file(payload.get("project_id") or "", root_dir=(payload.get("root_dir") or "").strip() or None)
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    project = load_project_file(payload.get("project_id") or "", root_dir=root_dir)
     if project is None:
         raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
 
@@ -912,7 +1023,7 @@ async def api_cb_export(payload: Dict[str, Any] = Body(...)):
                 if isinstance(v, dict):
                     merged_tl[k] = {**(merged_tl.get(k) or {}), **v}
             target_face["text_layers"] = merged_tl
-        spec = _prepare_frame_spec(payload.get("frame_spec"))
+        spec = _prepare_frame_spec(payload.get("frame_spec"), root_dir)
         if spec is not None:
             target_face["frame_spec"] = spec
         recipe["recipes"] = [target_face]

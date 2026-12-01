@@ -188,7 +188,7 @@ def _draw_procedural(canvas: Image.Image, layer: dict, warnings: list) -> None:
         warnings.append("procedural_unsupported:%s" % operation)
 
 
-def _place_component(canvas: Image.Image, img: Image.Image, role: str) -> None:
+def _place_component(canvas: Image.Image, img: Image.Image, role: str, y_base: float | None = None) -> None:
     cw, ch = canvas.size
     iw, ih = img.size
     if (iw, ih) == (cw, ch):
@@ -202,6 +202,15 @@ def _place_component(canvas: Image.Image, img: Image.Image, role: str) -> None:
     # Thresholds below are in base (1500 px wide) canvas units; `base` keeps small
     # components proportional when exporting at a higher DPI.
     base = cw / float(DEFAULT_CANVAS[0])
+    if role == "nickname_box":
+        tw = max(1, int(round(iw * base)))
+        th = max(1, int(round(ih * base)))
+        resized = img.resize((tw, th), Image.LANCZOS) if (tw, th) != (iw, ih) else img
+        x = (cw - tw) // 2
+        yb = float(y_base) if y_base is not None else 89.0
+        y = int(round(yb * (ch / 2100.0)))
+        canvas.alpha_composite(resized, (max(0, x), max(0, y)))
+        return
     if role == "crown":
         scale = cw / 2010.0 if iw > DEFAULT_CANVAS[0] else base
         tw = max(1, int(round(iw * scale)))
@@ -563,11 +572,11 @@ def draw_frame_spec(canvas: Image.Image, face: dict, spec: dict, art_override, w
             opaque = True
         if clip not in ("top", "bottom") and not crop_spec and not eraser_mask and not mask_spec and not exclude_masks and opaque:
             # Common case: draw straight onto the card (saves a full-size layer at high DPI).
-            _place_component(canvas, img, str(layer.get("role") or ""))
+            _place_component(canvas, img, str(layer.get("role") or ""), y_base=layer.get("y_base"))
             drawn += 1
             continue
         piece = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        _place_component(piece, img, str(layer.get("role") or ""))
+        _place_component(piece, img, str(layer.get("role") or ""), y_base=layer.get("y_base"))
         if mask_spec:
             inc_mask = _build_spec_mask_l(mask_spec, canvas.size, scale_x, scale_y, warnings, harden=False)
             if inc_mask is not None:

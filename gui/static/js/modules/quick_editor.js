@@ -7,9 +7,10 @@ import {
   getSymbolsCatalog,
   renderProjectFace,
   resolveManaSymbolUrl,
+  supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './layer_manager.js?v=64';
+} from './layer_manager.js?v=66';
 
 const FRAME_FORMAT_TO_TEMPLATE = {
   regular: 'M15Regular',
@@ -548,6 +549,8 @@ export class QuickEditor {
     this.dirtyProjectIds = new Set();
     this.selectedCardId = null;
     this.selectedFacePos = 0;
+    this.bulkSelectedIds = new Set();
+    this._lastCheckedId = null;
     this.mode = 'selector'; // 'selector' | 'raw'
     this.activePropFilter = 'all';
     this.activeArtSource = 'scryfall';
@@ -598,9 +601,15 @@ export class QuickEditor {
         this.selectedCardId = cards[0].id;
         this.selectedFacePos = 0;
       }
+      // Prune stale IDs from bulk selection
+      const validIds = new Set(cards.map((c) => c.id));
+      for (const id of [...this.bulkSelectedIds]) {
+        if (!validIds.has(id)) this.bulkSelectedIds.delete(id);
+      }
 
       this._setMode(this.mode, { refreshRaw: true });
       this._renderCardList();
+      this._syncBulkSelectionUi();
       await this._selectCard(this.selectedCardId, this.selectedFacePos);
     } finally {
       this.deps.setGlobalLoading(false);
@@ -1031,18 +1040,98 @@ export class QuickEditor {
   // Selector Mode UI
   // =========================================================================
 
-  _renderCardList() {
-    const listEl = document.getElementById('cb-qe-card-list');
-    const countEl = document.getElementById('cb-qe-cards-count');
+  _getFilteredCards() {
     const q = (document.getElementById('cb-qe-filter-input')?.value || '').trim().toLowerCase();
-    if (!listEl) return;
-
     const allCards = this.deps.getCards() || [];
-    const filtered = allCards.filter((c) => {
+    return allCards.filter((c) => {
       if (!q) return true;
       const hay = `${this.deps.cardDisplayName(c)} ${c.official_name || ''} ${c.type_line || ''}`.toLowerCase();
       return hay.includes(q);
     });
+  }
+
+  _syncBulkSelectionUi() {
+    const count = this.bulkSelectedIds.size;
+    const bar = document.getElementById('cb-qe-bulk-frame-bar');
+    const cntEl = document.getElementById('cb-qe-bulk-count');
+    const inspNote = document.getElementById('cb-qe-inspector-bulk-note');
+    const inspCnt = document.getElementById('cb-qe-inspector-bulk-count');
+    if (bar) bar.style.display = count > 0 ? 'block' : 'none';
+    if (cntEl) cntEl.textContent = String(count);
+    if (inspNote) inspNote.style.display = count > 1 ? 'flex' : 'none';
+    if (inspCnt) inspCnt.textContent = String(count);
+
+    document.querySelectorAll('#cb-qe-card-list .cb-qe-card-row').forEach((row) => {
+      const cid = row.dataset.cardId;
+      const isChecked = this.bulkSelectedIds.has(cid);
+      row.classList.toggle('is-bulk-selected', isChecked);
+      const cb = row.querySelector('.cb-qe-card-check');
+      if (cb) cb.checked = isChecked;
+    });
+  }
+
+  async _applyBulkFrameFormat(fmt) {
+    if (!VALID_FRAME_FORMATS.has(fmt) || !this.bulkSelectedIds.size) return;
+    const allCards = this.deps.getCards() || [];
+    const targets = allCards.filter((c) => this.bulkSelectedIds.has(c.id));
+    if (!targets.length) return;
+
+    let appliedCount = 0;
+    for (const card of targets) {
+      const pid = card.project_id || card.id;
+      const proj = this.projectsMap.get(pid);
+      if (!proj || !proj.faces?.length) continue;
+
+      card.faces_ui = card.faces_ui || {};
+      proj.faces.forEach((face, pos) => {
+        const fKey = String(face.face_index ?? pos);
+        if (!card.faces_ui[fKey]) {
+          this._reconcileCardAndProject(card, proj);
+        }
+        const snap = card.faces_ui[fKey];
+        if (!snap) return;
+        this._applyFrameFormatToFace(snap, face, proj, pos, fmt);
+        if (face.text_layers) {
+          face.text_layers.official_title = {
+            ...(face.text_layers.official_title || { bounds: null }),
+            text: snap.official_name || '',
+          };
+        }
+        card.faces_ui[fKey] = snap;
+        if (pos === 0) {
+          this._copySnapToTopCard(card, snap);
+        }
+      });
+
+      this.dirtyProjectIds.add(pid);
+      this.deps.onProjectUpdated?.(pid, proj);
+      this._updateCardRowInSidebar(card);
+      appliedCount += 1;
+    }
+
+    if (!appliedCount) return;
+
+    const activeCtx = this._getActiveContext();
+    if (activeCtx && this.bulkSelectedIds.has(activeCtx.card.id)) {
+      this._syncFrameFormatControls(fmt);
+      this._updateSingleCardJsonReadout(activeCtx);
+      await this._renderLivePreview(activeCtx);
+    }
+
+    this.deps.renderLists();
+    this._setSyncBadge(`Guardando frame "${fmt}" en ${appliedCount} carta(s)...`, true);
+    this.deps.persistState(true);
+    await this._flushPendingSaves();
+    this.deps.showToast(`✓ Frame "${fmt}" aplicado a ${appliedCount} carta(s) en JSON y state.json.`);
+  }
+
+  _renderCardList() {
+    const listEl = document.getElementById('cb-qe-card-list');
+    const countEl = document.getElementById('cb-qe-cards-count');
+    if (!listEl) return;
+
+    const allCards = this.deps.getCards() || [];
+    const filtered = this._getFilteredCards();
 
     if (countEl) {
       countEl.textContent = filtered.length === allCards.length
@@ -1053,18 +1142,53 @@ export class QuickEditor {
     listEl.innerHTML = '';
     if (!filtered.length) {
       listEl.innerHTML = '<div style="padding:14px; font-size:12px; color:var(--text-muted); text-align:center;">Sin coincidencias.</div>';
+      this._syncBulkSelectionUi();
       return;
     }
 
     filtered.forEach((card) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'cb-qe-card-row' + (card.id === this.selectedCardId ? ' active' : '');
+      const row = document.createElement('div');
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      row.className = 'cb-qe-card-row'
+        + (card.id === this.selectedCardId ? ' active' : '')
+        + (this.bulkSelectedIds.has(card.id) ? ' is-bulk-selected' : '');
       row.dataset.cardId = card.id;
       row.innerHTML = this._cardRowInnerHtml(card);
+
+      const cb = row.querySelector('.cb-qe-card-check');
+      cb?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const checked = cb.checked;
+        if (e.shiftKey && this._lastCheckedId && this._lastCheckedId !== card.id) {
+          const ids = filtered.map((c) => c.id);
+          const a = ids.indexOf(this._lastCheckedId);
+          const b = ids.indexOf(card.id);
+          if (a >= 0 && b >= 0) {
+            const [lo, hi] = a < b ? [a, b] : [b, a];
+            for (let i = lo; i <= hi; i++) {
+              if (checked) this.bulkSelectedIds.add(ids[i]);
+              else this.bulkSelectedIds.delete(ids[i]);
+            }
+          }
+        } else {
+          if (checked) this.bulkSelectedIds.add(card.id);
+          else this.bulkSelectedIds.delete(card.id);
+        }
+        this._lastCheckedId = card.id;
+        this._syncBulkSelectionUi();
+      });
+
       row.addEventListener('click', () => this._selectCard(card.id, 0));
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this._selectCard(card.id, 0);
+        }
+      });
       listEl.appendChild(row);
     });
+    this._syncBulkSelectionUi();
   }
 
   _cardRowInnerHtml(card) {
@@ -1078,7 +1202,9 @@ export class QuickEditor {
     const title = this.deps.cardDisplayName(card);
     const sub = card.official_name ? `(${card.official_name}) · ${snap0.type_line || ''}` : (snap0.type_line || '');
     const fmtClass = fmt === 'extended' ? ' is-extended' : (fmt === 'borderless' ? ' is-borderless' : '');
+    const checkedAttr = this.bulkSelectedIds.has(card.id) ? ' checked' : '';
     return `
+      <input type="checkbox" class="cb-qe-card-check" data-card-id="${escapeHtml(card.id)}" title="Seleccionar carta para edición de frame en lote (Shift+Clic para rango)"${checkedAttr}>
       <img class="cb-qe-card-thumb" src="${escapeHtml(thumb)}" alt="">
       <div style="flex:1; min-width:0;">
         <div style="font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(title)}</div>
@@ -1093,7 +1219,31 @@ export class QuickEditor {
 
   _updateCardRowInSidebar(card) {
     const row = document.querySelector(`#cb-qe-card-list .cb-qe-card-row[data-card-id="${CSS.escape(card.id)}"]`);
-    if (row) row.innerHTML = this._cardRowInnerHtml(card);
+    if (row) {
+      row.innerHTML = this._cardRowInnerHtml(card);
+      const cb = row.querySelector('.cb-qe-card-check');
+      cb?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const checked = cb.checked;
+        if (e.shiftKey && this._lastCheckedId && this._lastCheckedId !== card.id) {
+          const ids = this._getFilteredCards().map((c) => c.id);
+          const a = ids.indexOf(this._lastCheckedId);
+          const b = ids.indexOf(card.id);
+          if (a >= 0 && b >= 0) {
+            const [lo, hi] = a < b ? [a, b] : [b, a];
+            for (let i = lo; i <= hi; i++) {
+              if (checked) this.bulkSelectedIds.add(ids[i]);
+              else this.bulkSelectedIds.delete(ids[i]);
+            }
+          }
+        } else {
+          if (checked) this.bulkSelectedIds.add(card.id);
+          else this.bulkSelectedIds.delete(card.id);
+        }
+        this._lastCheckedId = card.id;
+        this._syncBulkSelectionUi();
+      });
+    }
     const heading = document.getElementById('cb-qe-card-heading');
     if (heading && card.id === this.selectedCardId) {
       heading.textContent = this.deps.cardDisplayName(card);
@@ -1142,6 +1292,12 @@ export class QuickEditor {
     // Populate fields directly from reconciled JSON + state
     document.getElementById('cb-qe-title').value = snap.name ?? face.text_layers?.title?.text ?? '';
     document.getElementById('cb-qe-official-title').value = snap.official_name ?? face.text_layers?.official_title?.text ?? '';
+    const nickBarCheck = document.getElementById('cb-qe-nickname-bar');
+    if (nickBarCheck) {
+      const supported = supportsNicknameBar(face, snap);
+      nickBarCheck.disabled = !supported;
+      nickBarCheck.checked = supported && !snap.hidden_layers?.nickname_box;
+    }
 
     const fmt = inferFrameFormat(snap.template || snap.frame_components?.style || face.template);
     this._syncFrameFormatControls(fmt);
@@ -1421,6 +1577,7 @@ export class QuickEditor {
       card: ctx.snap,
       set_symbol: ctx.proj?.set_symbol,
       canvas: { width: 750, height: 1050 },
+      resolveArtUrl: this.deps.toSameOriginUrl,
     });
     if (seq !== this._previewSeq) return;
     const cctx = canvas.getContext('2d');
@@ -1805,6 +1962,21 @@ export class QuickEditor {
 
     document.getElementById('cb-qe-filter-input')?.addEventListener('input', () => this._renderCardList());
 
+    document.getElementById('cb-qe-select-all-btn')?.addEventListener('click', () => {
+      this._getFilteredCards().forEach((c) => this.bulkSelectedIds.add(c.id));
+      this._syncBulkSelectionUi();
+    });
+    const clearBulk = () => {
+      this.bulkSelectedIds.clear();
+      this._lastCheckedId = null;
+      this._syncBulkSelectionUi();
+    };
+    document.getElementById('cb-qe-select-none-btn')?.addEventListener('click', clearBulk);
+    document.getElementById('cb-qe-bulk-clear-btn')?.addEventListener('click', clearBulk);
+    document.querySelectorAll('[data-bulk-frame-fmt]').forEach((btn) => {
+      btn.addEventListener('click', () => this._applyBulkFrameFormat(btn.dataset.bulkFrameFmt));
+    });
+
     document.getElementById('cb-qe-face-select')?.addEventListener('change', (e) => {
       const pos = parseInt(e.target.value, 10) || 0;
       if (this.selectedCardId) this._selectCard(this.selectedCardId, pos);
@@ -1867,6 +2039,26 @@ export class QuickEditor {
       this._commitFaceMutation(ctx, false);
     });
 
+    document.getElementById('cb-qe-nickname-bar')?.addEventListener('change', (e) => {
+      const ctx = this._getActiveContext();
+      if (!ctx) return;
+      ctx.snap.hidden_layers = ctx.snap.hidden_layers || {};
+      if (e.target.checked) {
+        delete ctx.snap.hidden_layers.nickname_box;
+      } else {
+        ctx.snap.hidden_layers.nickname_box = true;
+      }
+      if (ctx.snap.layout?.official_title) {
+        delete ctx.snap.layout.official_title._custom_pos;
+        delete ctx.snap.layout.official_title._custom_size;
+        delete ctx.snap.layout.official_title._custom_color;
+      }
+      if (ctx.snap.layout?.title) {
+        delete ctx.snap.layout.title._custom_pos;
+      }
+      this._commitFaceMutation(ctx, true);
+    });
+
     // 2. Formato del Frame (regular - extended - borderless)
     const onPickFrameFmt = (fmt) => {
       const ctx = this._getActiveContext();
@@ -1911,18 +2103,18 @@ export class QuickEditor {
     const artUpBtn = document.getElementById('cb-qe-art-upload-btn');
     const artUpInput = document.getElementById('cb-qe-art-upload-input');
     artUpBtn?.addEventListener('click', () => artUpInput?.click());
-    artUpInput?.addEventListener('change', () => {
+    artUpInput?.addEventListener('change', async () => {
       const file = artUpInput.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const card = this._getSelectedCard();
-        if (card && typeof reader.result === 'string') {
-          this._applyArtChange(card, reader.result, null);
-        }
-      };
-      reader.readAsDataURL(file);
       artUpInput.value = '';
+      if (!file) return;
+      const form = new FormData();
+      form.append('file', file);
+      form.append('root_dir', this.deps.getActiveRootDir());
+      const resp = await fetch('/api/card-builder/upload-art', { method: 'POST', body: form });
+      if (!resp.ok) return;
+      const { rel_path } = await resp.json();
+      const card = this._getSelectedCard();
+      if (card && rel_path) this._applyArtChange(card, rel_path, null);
     });
 
     document.getElementById('cb-qe-open-art-modal-btn')?.addEventListener('click', () => {

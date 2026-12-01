@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>Card Builder - DeckGen Studio</title>
-  <link rel="stylesheet" href="/static/css/main.css?v=93">
+  <link rel="stylesheet" href="/static/css/main.css?v=96">
   <style>
     @font-face {
       font-family: "BelerenLocal";
@@ -115,7 +115,7 @@
       word-break: break-word;
     }
   </style>
-  <script type="module" src="/static/js/card_builder.js?v=97"></script>
+  <script type="module" src="/static/js/card_builder.js?v=102"></script>
 </head>
 <body>
   $navbar
@@ -390,8 +390,12 @@
               </div>
 
               <div class="cb-text-group" data-text-key="official_title">
-                <label class="label">Official / Original Name (in parentheses)</label>
+                <label class="label">Official / Original Name</label>
                 <input type="text" id="cb-field-official-name" class="input" placeholder="e.g. Arcane Signet">
+                <label class="row" style="font-size:10.5px; gap:5px; margin-top:6px; cursor:pointer;" title="Extend Title Box with official MTG Nickname bar; uncheck to shift title up and fit in parentheses inside Title Box">
+                  <input type="checkbox" id="cb-official-nickname-bar" checked>
+                  <span>Extended Nickname Bar</span>
+                </label>
                 <div class="row-between" style="margin-top:6px; gap:6px;">
                   <label class="row" style="font-size:10.5px; gap:4px;">
                     <span>Size</span>
@@ -399,7 +403,7 @@
                   </label>
                   <label class="row" style="font-size:10.5px; gap:4px;">
                     <span>Color</span>
-                    <input type="color" id="cb-color-official" value="#111111" style="width:26px; height:20px; border:none; background:none; cursor:pointer;">
+                    <input type="color" id="cb-color-official" value="#f2f2f2" style="width:26px; height:20px; border:none; background:none; cursor:pointer;">
                   </label>
                 </div>
               </div>
@@ -568,22 +572,25 @@
             </div>
           </div>
 
-        <div class="cb-stage-viewport" id="cb-stage-viewport">
-          <div class="cb-stage-row">
-          <div class="cb-ruler-stage" id="cb-ruler-stage">
-            <div class="cb-ruler-corner" title="MTG standard card size: 63.5 × 88.9 mm">mm</div>
-            <canvas id="cb-ruler-top" class="cb-ruler-top"></canvas>
-            <canvas id="cb-ruler-left" class="cb-ruler-left"></canvas>
-            <div class="cb-ruler-canvas-slot">
-              <div id="cb-legacy-wrap" class="cb-canvas-wrap">
-                <canvas id="card-canvas" width="750" height="1050"></canvas>
-              </div>
-              <div id="cb-project-wrap" class="cb-canvas-wrap">
-                <canvas id="cb-project-canvas" width="1500" height="2100"></canvas>
+        <div class="cb-ruler-stage" id="cb-ruler-stage">
+          <div class="cb-ruler-corner" title="MTG standard card size: 63.5 × 88.9 mm">mm</div>
+          <canvas id="cb-ruler-top" class="cb-ruler-top"></canvas>
+          <canvas id="cb-ruler-left" class="cb-ruler-left"></canvas>
+          <div class="cb-workspace-main" id="cb-workspace-main">
+            <div class="cb-stage-viewport" id="cb-stage-viewport">
+              <div class="cb-stage-row">
+                <div class="cb-ruler-canvas-slot">
+                  <div id="cb-legacy-wrap" class="cb-canvas-wrap">
+                    <canvas id="card-canvas" width="750" height="1050"></canvas>
+                  </div>
+                  <div id="cb-project-wrap" class="cb-canvas-wrap">
+                    <canvas id="cb-project-canvas" width="1500" height="2100"></canvas>
+                  </div>
+                </div>
               </div>
             </div>
+            <canvas id="cb-stage-overlay" class="cb-stage-overlay"></canvas>
           </div>
-        </div>
         </div>
       </div>
     </section>
@@ -615,10 +622,26 @@
         <!-- Left: Card List -->
         <aside class="cb-qe-card-sidebar">
           <div class="cb-qe-sidebar-head">
-            <div class="row-between" style="margin-bottom:6px;">
+            <div class="row-between" style="margin-bottom:6px; gap:6px;">
               <strong style="font-size:12px;">Cartas del Deck (<span id="cb-qe-cards-count">0</span>)</strong>
+              <div class="row" style="gap:4px;">
+                <button type="button" id="cb-qe-select-all-btn" class="btn btn-sm" style="padding:1px 6px; font-size:10px;" title="Seleccionar todas las cartas visibles">Todas</button>
+                <button type="button" id="cb-qe-select-none-btn" class="btn btn-sm" style="padding:1px 6px; font-size:10px;" title="Limpiar selección múltiple">Ninguna</button>
+              </div>
             </div>
             <input type="text" id="cb-qe-filter-input" class="input" placeholder="Filtrar por nombre o tipo...">
+          </div>
+          <div id="cb-qe-bulk-frame-bar" class="cb-qe-bulk-bar" style="display:none;">
+            <div class="row-between" style="gap:6px; margin-bottom:4px;">
+              <strong style="font-size:11px; color:var(--accent);"><span id="cb-qe-bulk-count">0</span> carta(s) seleccionada(s)</strong>
+              <button type="button" id="cb-qe-bulk-clear-btn" class="btn btn-sm" style="padding:0px 5px; font-size:10px;" title="Quitar selección">✕</button>
+            </div>
+            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:5px;">Cambiar frame en lote (Shift+Clic para rango):</div>
+            <div class="cb-qe-bulk-frame-btns">
+              <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn" data-bulk-frame-fmt="regular">Regular</button>
+              <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-extended" data-bulk-frame-fmt="extended">Extended</button>
+              <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-borderless" data-bulk-frame-fmt="borderless">Borderless</button>
+            </div>
           </div>
           <div id="cb-qe-card-list" class="cb-qe-card-list"></div>
         </aside>
@@ -684,8 +707,12 @@
                   <input type="text" id="cb-qe-title" class="input" placeholder="Nombre en la carta">
                 </div>
                 <div>
-                  <label class="label" for="cb-qe-official-title" style="margin-top:0;">Subtítulo / Nombre Oficial (entre paréntesis)</label>
+                  <label class="label" for="cb-qe-official-title" style="margin-top:0;">Subtítulo / Nombre Oficial</label>
                   <input type="text" id="cb-qe-official-title" class="input" placeholder="Opcional (ej. Sol Ring)">
+                  <label class="row" style="font-size:11px; gap:5px; margin-top:5px; cursor:pointer; color:var(--text-muted);" title="Agrega el marco extendido oficial bajo el Title Box; si se desmarca, desplaza el título hacia arriba y muestra el nombre oficial entre paréntesis">
+                    <input type="checkbox" id="cb-qe-nickname-bar" checked>
+                    <span>Marco extendido bajo el título (Nickname Bar)</span>
+                  </label>
                 </div>
               </div>
             </div>
@@ -695,6 +722,14 @@
               <div class="cb-qe-sec-head">
                 <strong>Formato del Frame</strong>
                 <code class="cb-qe-json-key">faces[].template · frame_format</code>
+              </div>
+              <div id="cb-qe-inspector-bulk-note" class="cb-qe-inspector-bulk-note" style="display:none;">
+                <span>Tienes <strong><span id="cb-qe-inspector-bulk-count">0</span> cartas seleccionadas</strong> en la lista. Aplicar formato a todas:</span>
+                <div class="row" style="gap:4px;">
+                  <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn" data-bulk-frame-fmt="regular">Regular</button>
+                  <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-extended" data-bulk-frame-fmt="extended">Extended</button>
+                  <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-borderless" data-bulk-frame-fmt="borderless">Borderless</button>
+                </div>
               </div>
               <div class="row" style="gap:10px; flex-wrap:wrap; align-items:stretch;">
                 <div class="cb-qe-frame-cards" id="cb-qe-frame-cards" style="flex:1;">
@@ -889,12 +924,12 @@
 
   <!-- MODAL: Freehand Layer Eraser (Canva-style) -->
   <div id="cb-eraser-modal" class="modal-overlay">
-    <div class="modal-content" style="width: 820px; max-width: 96vw; max-height: 92vh; display:flex; flex-direction:column;">
+    <div class="modal-content" style="width: 1040px; max-width: 96vw; height: 92vh; max-height: 92vh; display:flex; flex-direction:column;">
       <div class="modal-header">
         <span id="cb-eraser-title"><i data-ico="eraser" data-ico-size="14"></i> Eraser</span>
         <button type="button" class="modal-close" id="cb-eraser-close-btn">&times;</button>
       </div>
-      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow:hidden; flex:1;">
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow:hidden; flex:1; min-height:0;">
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center; background:var(--surface-2); padding:6px 10px; border:1px solid var(--border); border-radius:var(--radius-sm);">
           <button type="button" id="cb-eraser-mode-erase" class="btn btn-sm btn-primary" title="Erase parts of the component"><i data-ico="eraser" data-ico-size="12"></i> Erase</button>
           <button type="button" id="cb-eraser-mode-restore" class="btn btn-sm" title="Restore accidentally erased areas"><i data-ico="sparkles" data-ico-size="12"></i> Restore</button>
@@ -903,9 +938,10 @@
           <button type="button" class="btn btn-sm" data-eraser-tool="line" title="Straight line cut (hold Shift for 0°/45°/90°)">Line</button>
           <button type="button" class="btn btn-sm" data-eraser-tool="rect" title="Rectangle cut (hold Shift for square)"><i data-ico="rect" data-ico-size="11"></i> Rect</button>
           <button type="button" class="btn btn-sm" data-eraser-tool="circle" title="Ellipse / Circle cut (hold Shift for circle)"><i data-ico="circle" data-ico-size="11"></i> Circle</button>
+          <button type="button" class="btn btn-sm" data-eraser-tool="pan" title="Move / Pan zoomed canvas (Shortcut: H or hold Space+Drag)"><i data-ico="move" data-ico-size="11"></i> Pan</button>
           <label class="row" style="font-size:11px; gap:5px;">
             <span>Brush</span>
-            <input type="range" id="cb-eraser-size" min="4" max="140" step="2" value="28" style="width:86px;">
+            <input type="range" id="cb-eraser-size" min="1" max="140" step="1" value="28" style="width:86px;">
             <span id="cb-eraser-size-val" style="min-width:34px; font-variant-numeric:tabular-nums;">28px</span>
           </label>
           <label class="row" style="font-size:11px; gap:5px;">
@@ -920,18 +956,20 @@
           </label>
           <div class="row" style="gap:3px; margin-left:auto;">
             <button type="button" id="cb-eraser-zoom-out" class="btn btn-sm" title="Zoom out">−</button>
-            <button type="button" id="cb-eraser-zoom-reset" class="btn btn-sm" title="Reset zoom"><span id="cb-eraser-zoom-val">100%</span></button>
-            <button type="button" id="cb-eraser-zoom-in" class="btn btn-sm" title="Zoom in">+</button>
+            <button type="button" id="cb-eraser-zoom-reset" class="btn btn-sm" title="Reset zoom (100%)"><span id="cb-eraser-zoom-val">100%</span></button>
+            <button type="button" id="cb-eraser-zoom-in" class="btn btn-sm" title="Zoom in (up to 1000%)">+</button>
           </div>
         </div>
-        <div id="cb-eraser-stage" style="flex:1; min-height:360px; overflow:auto; display:flex; align-items:center; justify-content:center; background:#0f172a; border:1px solid var(--border); border-radius:6px; padding:10px;">
-          <canvas id="cb-eraser-canvas" width="750" height="1050" style="cursor:crosshair; border-radius:4px; box-shadow:0 6px 24px rgba(0,0,0,0.45); touch-action:none;"></canvas>
+        <div id="cb-eraser-stage" style="flex:1; min-height:360px; overflow:auto; display:flex; background:#0f172a; border:1px solid var(--border); border-radius:6px;">
+          <div id="cb-eraser-stage-inner" style="margin:auto; padding:36px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+            <canvas id="cb-eraser-canvas" width="750" height="1050" style="cursor:crosshair; border-radius:4px; box-shadow:0 6px 24px rgba(0,0,0,0.45); touch-action:none;"></canvas>
+          </div>
         </div>
         <div class="row-between" style="gap:8px; flex-wrap:wrap;">
           <div class="row" style="gap:6px;">
             <button type="button" id="cb-eraser-undo-btn" class="btn btn-sm" disabled title="Undo last stroke (Ctrl+Z)"><i data-ico="undo" data-ico-size="12"></i> Undo</button>
             <button type="button" id="cb-eraser-reset-btn" class="btn btn-sm" title="Restore entire layer"><i data-ico="rotate-ccw" data-ico-size="12"></i> Reset All</button>
-            <span style="font-size:10.5px; color:var(--text-muted);">Shortcuts: [ / ] brush size · Ctrl+Scroll zoom · Ctrl+Z undo</span>
+            <span style="font-size:10.5px; color:var(--text-muted);">Shortcuts: Space+Drag / Pan (H) to move · [ / ] brush · Ctrl+Scroll zoom (up to 1000%) · Ctrl+Z undo</span>
           </div>
           <div class="row" style="gap:6px;">
             <button type="button" id="cb-eraser-cancel-btn" class="btn btn-sm">Cancel</button>

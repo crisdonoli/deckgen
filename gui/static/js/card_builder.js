@@ -9,7 +9,7 @@ import {
   showToast,
 } from './modules/workspace_client.js?v=24';
 import { CropMaskModal, loadImageElement } from './modules/crop_masks.js?v=3';
-import { LayerEraserModal } from './modules/eraser_modal.js?v=2';
+import { LayerEraserModal } from './modules/eraser_modal.js?v=3';
 import {
   DEFAULT_LAYER_ORDER,
   FRAME_DERIVED_LAYERS,
@@ -23,6 +23,7 @@ import {
   getDefaultLayerCropRect,
   getLayerDisplayLabel,
   getSymbolsCatalog,
+  isNicknameBarActive,
   normalizeManaCode,
   renderLayerForEraser,
   renderProjectFace,
@@ -31,10 +32,12 @@ import {
   resetCardToOriginalFace,
   resolveManaSymbolUrl,
   resolveSetSymbolUrl,
+  resolveTitleAndOfficialLayout,
+  supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=64';
-import { QuickEditor } from './modules/quick_editor.js?v=1';
+} from './modules/layer_manager.js?v=66';
+import { QuickEditor } from './modules/quick_editor.js?v=4';
 
 initThemeAndNavbar('card-builder');
 
@@ -89,11 +92,34 @@ let quickEditArtCallback = null;
 const state = { project: null, faceIndex: 0, faces: {}, dirty: false };
 
 function toSameOriginUrl(src) {
-  if (!src) return '';
-  if (/^https?:\/\//i.test(src)) {
-    return `/api/art/proxy?url=${encodeURIComponent(src)}`;
+  const s = String(src || '').trim();
+  if (!s) return '';
+  if (/^(data:|blob:)/i.test(s)) return s;
+  if (/^https?:\/\//i.test(s)) {
+    return `/api/art/proxy?url=${encodeURIComponent(s)}`;
   }
-  return src;
+  if (/^\/(api|static|assets)\//i.test(s) || /^[a-z][a-z0-9+.-]*:/i.test(s)) {
+    return s;
+  }
+  const rootDir = getActiveRootDir() || '';
+  let rel = s.replace(/\\/g, '/');
+  const normRoot = rootDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normRoot && rel.startsWith(`${normRoot}/`)) {
+    rel = rel.slice(normRoot.length + 1);
+  }
+  rel = rel.replace(/^(\.\/|\/)+/, '');
+  if (!rel) return '';
+  return `/api/card-builder/art-file?root_dir=${encodeURIComponent(rootDir)}&rel=${encodeURIComponent(rel)}`;
+}
+
+async function uploadArtFile(file) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('root_dir', getActiveRootDir());
+  const resp = await fetch('/api/card-builder/upload-art', { method: 'POST', body: form });
+  if (!resp.ok) throw new Error(`Art upload failed (${resp.status})`);
+  const { rel_path } = await resp.json();
+  return rel_path;
 }
 
 function encodeAssetPath(relPath) {
@@ -333,7 +359,7 @@ const ART_BOX = { x: 34, y: 109, w: 682, h: 477 };
 const DEFAULT_LAYOUT = {
   art: { x: 34, y: 109, w: 682, h: 477, scale: 1.0, offset_x: 0, offset_y: 0 },
   title: { x: 56, y: 90, max_w: 490, font_size: 38, color: '#111111' },
-  official_title: { x: 56, y: 114, max_w: 490, font_size: 23, color: '#111111' },
+  official_title: { x: 98, y: 139, max_w: 554, font_size: 20, color: '#f2f2f2', italic: true },
   mana_cost: { x: 692, y: 88, size: 35 },
   type_line: { x: 56, y: 629, max_w: 550, font_size: 31, color: '#111111' },
   set_symbol: { x: 692, y: 620, size: 41 },
@@ -388,7 +414,10 @@ function applyPreviewZoom(nextZoom) {
     }
   });
   if (slot) slot.style.overflow = 'visible';
-  requestAnimationFrame(drawPreviewRulers);
+  requestAnimationFrame(() => {
+    drawPreviewRulers();
+    paintStageOverlay(getActiveCard());
+  });
 }
 
 function snapBoxToCenter(box, allowSnap = true) {
@@ -448,7 +477,7 @@ function snapResizeEdgesToCenter(box, handle, allowSnap = true) {
       res.xLabel = '50% Split';
     } else if (Math.abs((res.x + res.w / 2) - CARD_CENTER_X) <= CENTER_SNAP_TOL) {
       res.w = Math.max(16, Math.round((right - CARD_CENTER_X) * 2));
-      res.x = Math.max(0, right - res.w);
+      res.x = right - res.w;
       res.snapX = true;
       res.xLabel = '50% Center';
     }
@@ -472,7 +501,7 @@ function snapResizeEdgesToCenter(box, handle, allowSnap = true) {
       res.yLabel = '50% Split';
     } else if (Math.abs((res.y + res.h / 2) - CARD_CENTER_Y) <= CENTER_SNAP_TOL) {
       res.h = Math.max(16, Math.round((bottom - CARD_CENTER_Y) * 2));
-      res.y = Math.max(0, bottom - res.h);
+      res.y = bottom - res.h;
       res.snapY = true;
       res.yLabel = '50% Center';
     }
@@ -483,100 +512,169 @@ function snapResizeEdgesToCenter(box, handle, allowSnap = true) {
 function drawPreviewRulers() {
   const topEl = document.getElementById('cb-ruler-top');
   const leftEl = document.getElementById('cb-ruler-left');
+  const wsMain = document.getElementById('cb-workspace-main');
   const activeCanvas = (state.project && currentProjectFace())
     ? document.getElementById('cb-project-canvas')
     : document.getElementById('card-canvas');
   if (!topEl || !leftEl || !activeCanvas) return;
-  const rect = activeCanvas.getBoundingClientRect();
-  const rw = Math.max(1, Math.round(rect.width));
-  const rh = Math.max(1, Math.round(rect.height));
-  if (rw < 40 || rh < 40) return;
+  const refRect = (wsMain || topEl).getBoundingClientRect();
+  const cardRect = activeCanvas.getBoundingClientRect();
+  const rw = Math.max(1, Math.round(refRect.width));
+  const rh = Math.max(1, Math.round(wsMain ? refRect.height : leftEl.getBoundingClientRect().height));
+  if (rw < 40 || rh < 40 || cardRect.width < 20 || cardRect.height < 20) return;
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const CARD_W_MM = 63.5;
   const CARD_H_MM = 88.9;
+  const pxPerMmX = cardRect.width / CARD_W_MM;
+  const pxPerMmY = cardRect.height / CARD_H_MM;
+  const originX = cardRect.left - refRect.left;
+  const originY = cardRect.top - refRect.top;
 
-  // Top horizontal ruler (0 -> 63.5 mm)
-  topEl.style.width = `${rw}px`;
-  topEl.width = Math.round(rw * dpr);
-  topEl.height = Math.round(22 * dpr);
+  // Top horizontal ruler across full workspace (0 .. 63.5 mm anchored to card)
+  if (topEl.width !== Math.round(rw * dpr) || topEl.height !== Math.round(22 * dpr)) {
+    topEl.width = Math.round(rw * dpr);
+    topEl.height = Math.round(22 * dpr);
+  }
   const tctx = topEl.getContext('2d');
   tctx.save();
-  tctx.scale(dpr, dpr);
+  tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   tctx.clearRect(0, 0, rw, 22);
+
+  // Subtle highlight over the card's [0 .. 63.5 mm] span
+  const cardLeftClamped = Math.max(0, originX);
+  const cardRightClamped = Math.min(rw, originX + cardRect.width);
+  if (cardRightClamped > cardLeftClamped) {
+    tctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+    tctx.fillRect(cardLeftClamped, 0, cardRightClamped - cardLeftClamped, 22);
+  }
+
   tctx.font = '9px sans-serif';
   tctx.textBaseline = 'top';
-  for (let mm = 0; mm <= CARD_W_MM + 0.01; mm += 2.5) {
-    const x = Math.round((mm / CARD_W_MM) * rw) + 0.5;
-    const isMajor = Math.abs(mm % 10) < 0.01;
-    const isMid = Math.abs(mm % 5) < 0.01;
-    tctx.strokeStyle = isMajor ? 'rgba(203, 213, 225, 0.72)' : 'rgba(148, 163, 184, 0.38)';
+  const minIdxX = Math.floor((-originX / pxPerMmX) / 2.5) - 1;
+  const maxIdxX = Math.ceil(((rw - originX) / pxPerMmX) / 2.5) + 1;
+  for (let idx = minIdxX; idx <= maxIdxX; idx++) {
+    const mm = idx * 2.5;
+    const x = Math.round(originX + mm * pxPerMmX) + 0.5;
+    if (x < -10 || x > rw + 10) continue;
+    const isMajor = idx % 4 === 0;
+    const isMid = idx % 2 === 0;
+    const inCard = mm >= -0.01 && mm <= CARD_W_MM + 0.01;
+    tctx.strokeStyle = isMajor
+      ? (inCard ? 'rgba(226, 232, 240, 0.85)' : 'rgba(148, 163, 184, 0.52)')
+      : (inCard ? 'rgba(148, 163, 184, 0.45)' : 'rgba(148, 163, 184, 0.25)');
     tctx.lineWidth = 1;
     tctx.beginPath();
     tctx.moveTo(x, 22);
     tctx.lineTo(x, isMajor ? 10 : (isMid ? 14 : 17));
     tctx.stroke();
-    if (isMajor && mm < CARD_W_MM - 3) {
-      tctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
+    if (isMajor) {
+      tctx.fillStyle = inCard ? 'rgba(241, 245, 249, 0.92)' : 'rgba(148, 163, 184, 0.68)';
       tctx.fillText(String(Math.round(mm)), x + 2, 2);
     }
   }
-  // Highlight exact 50% horizontal midpoint (31.75 mm)
-  const midX = Math.round(rw / 2) + 0.5;
-  tctx.strokeStyle = '#ec4899';
-  tctx.lineWidth = 1.5;
-  tctx.beginPath();
-  tctx.moveTo(midX, 0);
-  tctx.lineTo(midX, 22);
-  tctx.stroke();
-  if (rulerCursorPos.x !== null && rulerCursorPos.x >= 0 && rulerCursorPos.x <= 750) {
-    const cx = (rulerCursorPos.x / 750) * rw;
-    tctx.fillStyle = '#38bdf8';
-    tctx.fillRect(cx - 1, 0, 2, 22);
+  // Card edge markers (0 mm & 63.5 mm) + 50% midpoint (31.75 mm)
+  [originX, originX + cardRect.width].forEach((bx) => {
+    if (bx >= 0 && bx <= rw) {
+      const rx = Math.round(bx) + 0.5;
+      tctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+      tctx.lineWidth = 1;
+      tctx.beginPath();
+      tctx.moveTo(rx, 0);
+      tctx.lineTo(rx, 22);
+      tctx.stroke();
+    }
+  });
+  const midX = Math.round(originX + cardRect.width / 2) + 0.5;
+  if (midX >= 0 && midX <= rw) {
+    tctx.strokeStyle = '#ec4899';
+    tctx.lineWidth = 1.5;
+    tctx.beginPath();
+    tctx.moveTo(midX, 0);
+    tctx.lineTo(midX, 22);
+    tctx.stroke();
+  }
+  if (rulerCursorPos.x !== null) {
+    const cx = originX + (rulerCursorPos.x / 750) * cardRect.width;
+    if (cx >= 0 && cx <= rw) {
+      tctx.fillStyle = '#38bdf8';
+      tctx.fillRect(cx - 1, 0, 2, 22);
+    }
   }
   tctx.restore();
 
-  // Left vertical ruler (0 -> 88.9 mm)
-  leftEl.style.height = `${rh}px`;
-  leftEl.width = Math.round(22 * dpr);
-  leftEl.height = Math.round(rh * dpr);
+  // Left vertical ruler across full workspace (0 .. 88.9 mm anchored to card)
+  if (leftEl.width !== Math.round(22 * dpr) || leftEl.height !== Math.round(rh * dpr)) {
+    leftEl.width = Math.round(22 * dpr);
+    leftEl.height = Math.round(rh * dpr);
+  }
   const lctx = leftEl.getContext('2d');
   lctx.save();
-  lctx.scale(dpr, dpr);
+  lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   lctx.clearRect(0, 0, 22, rh);
+
+  const cardTopClamped = Math.max(0, originY);
+  const cardBotClamped = Math.min(rh, originY + cardRect.height);
+  if (cardBotClamped > cardTopClamped) {
+    lctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+    lctx.fillRect(0, cardTopClamped, 22, cardBotClamped - cardTopClamped);
+  }
+
   lctx.font = '9px sans-serif';
   lctx.textBaseline = 'top';
-  for (let mm = 0; mm <= CARD_H_MM + 0.01; mm += 2.5) {
-    const y = Math.round((mm / CARD_H_MM) * rh) + 0.5;
-    const isMajor = Math.abs(mm % 10) < 0.01;
-    const isMid = Math.abs(mm % 5) < 0.01;
-    lctx.strokeStyle = isMajor ? 'rgba(203, 213, 225, 0.72)' : 'rgba(148, 163, 184, 0.38)';
+  const minIdxY = Math.floor((-originY / pxPerMmY) / 2.5) - 1;
+  const maxIdxY = Math.ceil(((rh - originY) / pxPerMmY) / 2.5) + 1;
+  for (let idx = minIdxY; idx <= maxIdxY; idx++) {
+    const mm = idx * 2.5;
+    const y = Math.round(originY + mm * pxPerMmY) + 0.5;
+    if (y < -10 || y > rh + 10) continue;
+    const isMajor = idx % 4 === 0;
+    const isMid = idx % 2 === 0;
+    const inCard = mm >= -0.01 && mm <= CARD_H_MM + 0.01;
+    lctx.strokeStyle = isMajor
+      ? (inCard ? 'rgba(226, 232, 240, 0.85)' : 'rgba(148, 163, 184, 0.52)')
+      : (inCard ? 'rgba(148, 163, 184, 0.45)' : 'rgba(148, 163, 184, 0.25)');
     lctx.lineWidth = 1;
     lctx.beginPath();
     lctx.moveTo(22, y);
     lctx.lineTo(isMajor ? 10 : (isMid ? 14 : 17), y);
     lctx.stroke();
-    if (isMajor && mm > 0 && mm < CARD_H_MM - 4) {
+    if (isMajor) {
+      const labelStr = String(Math.round(mm));
       lctx.save();
       lctx.translate(2, y + 2);
       lctx.rotate(-Math.PI / 2);
-      lctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
-      lctx.fillText(String(Math.round(mm)), -12, 0);
+      lctx.fillStyle = inCard ? 'rgba(241, 245, 249, 0.92)' : 'rgba(148, 163, 184, 0.68)';
+      lctx.fillText(labelStr, -lctx.measureText(labelStr).width - 2, 0);
       lctx.restore();
     }
   }
-  // Highlight exact 50% vertical midpoint (44.45 mm)
-  const midY = Math.round(rh / 2) + 0.5;
-  lctx.strokeStyle = '#ec4899';
-  lctx.lineWidth = 1.5;
-  lctx.beginPath();
-  lctx.moveTo(0, midY);
-  lctx.lineTo(22, midY);
-  lctx.stroke();
-  if (rulerCursorPos.y !== null && rulerCursorPos.y >= 0 && rulerCursorPos.y <= 1050) {
-    const cy = (rulerCursorPos.y / 1050) * rh;
-    lctx.fillStyle = '#38bdf8';
-    lctx.fillRect(0, cy - 1, 22, 2);
+  [originY, originY + cardRect.height].forEach((by) => {
+    if (by >= 0 && by <= rh) {
+      const ry = Math.round(by) + 0.5;
+      lctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+      lctx.lineWidth = 1;
+      lctx.beginPath();
+      lctx.moveTo(0, ry);
+      lctx.lineTo(22, ry);
+      lctx.stroke();
+    }
+  });
+  const midY = Math.round(originY + cardRect.height / 2) + 0.5;
+  if (midY >= 0 && midY <= rh) {
+    lctx.strokeStyle = '#ec4899';
+    lctx.lineWidth = 1.5;
+    lctx.beginPath();
+    lctx.moveTo(0, midY);
+    lctx.lineTo(22, midY);
+    lctx.stroke();
+  }
+  if (rulerCursorPos.y !== null) {
+    const cy = originY + (rulerCursorPos.y / 1050) * cardRect.height;
+    if (cy >= 0 && cy <= rh) {
+      lctx.fillStyle = '#38bdf8';
+      lctx.fillRect(0, cy - 1, 22, 2);
+    }
   }
   lctx.restore();
 }
@@ -798,25 +896,28 @@ function getInteractiveRegions(card) {
     resizable: true,
   });
 
+  const toEff = resolveTitleAndOfficialLayout(card, currentProjectFace());
+  const tEff = toEff.title;
+
   regions.push({
     key: 'title',
     label: 'Title',
-    x: L.title.x,
-    y: L.title.y - (L.title.font_size || 32) * 0.9,
-    w: L.title.max_w || 470,
-    h: (L.title.font_size || 32) * 1.15,
+    x: tEff.x,
+    y: tEff.y - (tEff.font_size || 32) * 0.9,
+    w: tEff.max_w || 470,
+    h: (tEff.font_size || 32) * 1.15,
     resizable: true,
   });
 
-  if ((card.official_name || '').trim()) {
-    const ot = L.official_title || DEFAULT_LAYOUT.official_title;
+  if (toEff.official) {
+    const oEff = toEff.official;
     regions.push({
       key: 'official_title',
       label: 'Original Name',
-      x: ot.x,
-      y: ot.y - (ot.font_size || 23) * 0.9,
-      w: ot.max_w || 490,
-      h: (ot.font_size || 23) * 1.15,
+      x: oEff.x,
+      y: oEff.y - (oEff.font_size || 20) * 0.9,
+      w: oEff.max_w || 490,
+      h: (oEff.font_size || 20) * 1.15,
       resizable: true,
     });
   }
@@ -924,7 +1025,7 @@ function getInteractiveRegions(card) {
 
   regions.push({
     key: 'art',
-    label: 'Artwork (Shift+Drag to Pan)',
+    label: 'Artwork (Alt+Drag to Pan)',
     x: L.art.x,
     y: L.art.y,
     w: L.art.w,
@@ -951,9 +1052,10 @@ function getHandlesForRegion(r) {
   ];
 }
 
-function drawInteractiveOverlays(targetCtx, card) {
+function drawInteractiveOverlays(targetCtx, card, viewBounds = null) {
   const interactiveCheck = document.getElementById('cb-interactive-mode');
   if (!interactiveCheck || !interactiveCheck.checked || !card) return;
+  const vb = viewBounds || { minX: -2000, minY: -2000, maxX: 2750, maxY: 3050 };
   const regions = getInteractiveRegions(card);
 
   regions.forEach((r) => {
@@ -971,15 +1073,16 @@ function drawInteractiveOverlays(targetCtx, card) {
     targetCtx.font = 'bold 12px sans-serif';
     const tagText = r.label;
     const textW = targetCtx.measureText(tagText).width + 10;
-    const tagY = Math.max(4, r.y - 20);
+    const tagY = Math.max(vb.minY, r.y - 21);
+    const tagX = Math.max(vb.minX, Math.min(vb.maxX - textW, r.x));
     targetCtx.fillStyle = isSelected ? '#2563eb' : 'rgba(37, 99, 235, 0.85)';
     targetCtx.beginPath();
-    targetCtx.roundRect(r.x, tagY, textW, 18, 3);
+    targetCtx.roundRect(tagX, tagY, textW, 18, 3);
     targetCtx.fill();
     targetCtx.fillStyle = '#ffffff';
     targetCtx.textAlign = 'left';
     targetCtx.textBaseline = 'middle';
-    targetCtx.fillText(tagText, r.x + 5, tagY + 9);
+    targetCtx.fillText(tagText, tagX + 5, tagY + 9);
 
     if (isSelected) {
       getHandlesForRegion(r).forEach((h) => {
@@ -1010,15 +1113,16 @@ function drawInteractiveOverlays(targetCtx, card) {
       targetCtx.font = 'bold 12px sans-serif';
       const lbl = getLayerDisplayLabel(selectedElementKey, card);
       const tw = targetCtx.measureText(lbl).width + 12;
-      const ty = Math.max(4, box.y - 22);
+      const ty = Math.max(vb.minY, box.y - 22);
+      const tx = Math.max(vb.minX, Math.min(vb.maxX - tw, box.x));
       targetCtx.fillStyle = '#0284c7';
       targetCtx.beginPath();
-      targetCtx.roundRect(Math.max(4, box.x), ty, tw, 18, 3);
+      targetCtx.roundRect(tx, ty, tw, 18, 3);
       targetCtx.fill();
       targetCtx.fillStyle = '#ffffff';
       targetCtx.textAlign = 'left';
       targetCtx.textBaseline = 'middle';
-      targetCtx.fillText(lbl, Math.max(4, box.x) + 6, ty + 9);
+      targetCtx.fillText(lbl, tx + 6, ty + 9);
       targetCtx.restore();
     }
   }
@@ -1028,7 +1132,7 @@ function drawInteractiveOverlays(targetCtx, card) {
     const c = card.layer_crops[activeCropLayerKey];
     if (c.w > 0 && c.h > 0) {
       targetCtx.save();
-      // Dim outside crop region using evenodd fill
+      // Dim outside crop region over card using evenodd fill
       targetCtx.fillStyle = 'rgba(0, 0, 0, 0.28)';
       targetCtx.beginPath();
       targetCtx.rect(0, 0, 750, 1050);
@@ -1044,8 +1148,8 @@ function drawInteractiveOverlays(targetCtx, card) {
       targetCtx.font = 'bold 12px sans-serif';
       const lbl = `Crop: ${getLayerDisplayLabel(activeCropLayerKey, card)} (Esc to finish)`;
       const tw = targetCtx.measureText(lbl).width + 12;
-      const ty = Math.max(4, c.y - 22);
-      const tx = Math.max(4, Math.min(750 - tw - 4, c.x));
+      const ty = Math.max(vb.minY, c.y - 22);
+      const tx = Math.max(vb.minX, Math.min(vb.maxX - tw, c.x));
       targetCtx.fillStyle = '#d97706';
       targetCtx.beginPath();
       targetCtx.roundRect(tx, ty, tw, 19, 3);
@@ -1668,25 +1772,36 @@ function drawCardForeground(octx, card) {
   const titleX = card.layout?.title?.x || 56;
   const titleMaxW = Math.max(160, manaRightX - manaTokens.length * (manaSize + 5) - titleX - 12);
 
+  const officialTitle = (card.official_name || '').trim();
+  const hasOfficial = Boolean(officialTitle);
+  const rawTitleSize = card.layout?.title?.font_size || 38;
+  const effTitleSize = hasOfficial ? Math.min(rawTitleSize, 33) : rawTitleSize;
+  const effTitleY = (hasOfficial && !card.layout?.title?._custom_pos)
+    ? Math.max(46, (card.layout?.title?.y || 88) - 9)
+    : (card.layout?.title?.y || 88);
+
   const titleColor = card.layout?.title?.color || '#111111';
   octx.save();
   octx.fillStyle = titleColor;
   applyTextShadowIfLight(octx, titleColor);
-  octx.font = `bold ${card.layout?.title?.font_size || 38}px "BelerenLocal", Georgia, serif`;
-  octx.fillText(card.name || '', titleX, card.layout?.title?.y || 88, titleMaxW);
+  octx.font = `bold ${effTitleSize}px "BelerenLocal", Georgia, serif`;
+  octx.fillText(card.name || '', titleX, effTitleY, titleMaxW);
   octx.restore();
 
-  const officialTitle = (card.official_name || '').trim();
-  if (officialTitle) {
+  if (hasOfficial) {
     const ot = card.layout?.official_title || DEFAULT_LAYOUT.official_title;
-    const otColor = ot.color || '#111111';
+    const otColor = ot._custom_color ? (ot.color || '#111111') : titleColor;
+    const otSize = ot._custom_size ? (ot.font_size || 17) : 17;
+    const otX = ot._custom_pos ? (ot.x ?? titleX + 2) : (titleX + 2);
+    const otY = ot._custom_pos ? (ot.y ?? effTitleY + 23) : Math.round(effTitleY + 23);
+    const dispOfficial = /^[\(\[]/.test(officialTitle) ? officialTitle : `(${officialTitle})`;
     octx.save();
     octx.fillStyle = otColor;
     applyTextShadowIfLight(octx, otColor);
-    octx.font = `italic ${ot.font_size || 23}px "BelerenLocal", "MPlantinLocal", Georgia, serif`;
+    octx.font = `italic ${otSize}px "MPlantinLocal", Georgia, serif`;
     octx.textAlign = 'left';
     octx.textBaseline = 'alphabetic';
-    octx.fillText(`(${officialTitle})`, ot.x ?? 56, ot.y ?? 114, ot.max_w || 490);
+    octx.fillText(dispOfficial, otX, otY, ot._custom_pos ? (ot.max_w || titleMaxW) : titleMaxW);
     octx.restore();
   }
 
@@ -1799,6 +1914,63 @@ _projectCleanCanvas.width = 1500;
 _projectCleanCanvas.height = 2100;
 let _projectCleanReady = false;
 
+function paintStageOverlay(card = getActiveCard()) {
+  const overlay = document.getElementById('cb-stage-overlay');
+  const wsMain = document.getElementById('cb-workspace-main');
+  if (!overlay || !wsMain) return;
+  const wsRect = wsMain.getBoundingClientRect();
+  const ow = Math.max(1, Math.round(wsRect.width));
+  const oh = Math.max(1, Math.round(wsRect.height));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (overlay.width !== Math.round(ow * dpr) || overlay.height !== Math.round(oh * dpr)) {
+    overlay.width = Math.round(ow * dpr);
+    overlay.height = Math.round(oh * dpr);
+  }
+  const octx = overlay.getContext('2d');
+  if (!octx) return;
+  octx.save();
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, ow, oh);
+
+  const activeCanvas = (state.project && currentProjectFace())
+    ? document.getElementById('cb-project-canvas')
+    : document.getElementById('card-canvas');
+  if (!card || !activeCanvas || detailView.style.display === 'none') {
+    octx.restore();
+    return;
+  }
+  const cardRect = activeCanvas.getBoundingClientRect();
+  if (cardRect.width < 10 || cardRect.height < 10) {
+    octx.restore();
+    return;
+  }
+  const ox = cardRect.left - wsRect.left;
+  const oy = cardRect.top - wsRect.top;
+  const sx = cardRect.width / 750;
+  const sy = cardRect.height / 1050;
+
+  octx.translate(ox, oy);
+  octx.scale(sx, sy);
+
+  if (draftShape) {
+    octx.save();
+    octx.strokeStyle = '#38bdf8';
+    octx.lineWidth = 2;
+    octx.setLineDash([6, 4]);
+    octx.strokeRect(draftShape.x, draftShape.y, draftShape.w, draftShape.h);
+    octx.restore();
+  }
+
+  const viewBounds = {
+    minX: (4 - ox) / sx,
+    minY: (4 - oy) / sy,
+    maxX: (ow - 4 - ox) / sx,
+    maxY: (oh - 4 - oy) / sy,
+  };
+  drawInteractiveOverlays(octx, card, viewBounds);
+  octx.restore();
+}
+
 function paintProjectWithOverlays(projectCanvas, card) {
   if (!projectCanvas) return;
   const pCtx = projectCanvas.getContext('2d');
@@ -1806,19 +1978,13 @@ function paintProjectWithOverlays(projectCanvas, card) {
     pCtx.clearRect(0, 0, projectCanvas.width, projectCanvas.height);
     pCtx.drawImage(_projectCleanCanvas, 0, 0, projectCanvas.width, projectCanvas.height);
   }
-  pCtx.save();
-  pCtx.scale(projectCanvas.width / 750, projectCanvas.height / 1050);
   if (draftShape) {
-    drawSingleShape(pCtx, draftShape);
     pCtx.save();
-    pCtx.strokeStyle = '#38bdf8';
-    pCtx.lineWidth = 2;
-    pCtx.setLineDash([6, 4]);
-    pCtx.strokeRect(draftShape.x, draftShape.y, draftShape.w, draftShape.h);
+    pCtx.scale(projectCanvas.width / 750, projectCanvas.height / 1050);
+    drawSingleShape(pCtx, draftShape);
     pCtx.restore();
   }
-  drawInteractiveOverlays(pCtx, card);
-  pCtx.restore();
+  paintStageOverlay(card);
 }
 
 let _renderInFlight = false;
@@ -1845,6 +2011,7 @@ async function renderCardCanvas(card, opts = {}) {
       await renderProjectFace(face, _projectCleanCanvas, {
         card,
         set_symbol: state.project?.set_symbol,
+        resolveArtUrl: toSameOriginUrl,
       });
       if (seq === renderSeq) {
         const sizeChanged = projectCanvas.width !== _projectCleanCanvas.width || projectCanvas.height !== _projectCleanCanvas.height;
@@ -2055,14 +2222,8 @@ async function renderCardCanvas(card, opts = {}) {
   ctx.drawImage(_offCanvas, 0, 0);
   if (draftShape) {
     drawSingleShape(ctx, draftShape);
-    ctx.save();
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 4]);
-    ctx.strokeRect(draftShape.x, draftShape.y, draftShape.w, draftShape.h);
-    ctx.restore();
   }
-  drawInteractiveOverlays(ctx, card);
+  paintStageOverlay(card);
 }
 
 function renderLists() {
@@ -2574,8 +2735,18 @@ async function openDetail(cardId) {
   activeCardId = cardId;
   const card = getActiveCard();
   if (!card) return;
+  const wasHidden = detailView.style.display === 'none';
   listsView.style.display = 'none';
   detailView.style.display = 'flex';
+  const centerStageOnOpen = () => {
+    const vp = document.getElementById('cb-stage-viewport');
+    if (vp && wasHidden) {
+      vp.scrollLeft = Math.max(0, Math.round((vp.scrollWidth - vp.clientWidth) / 2));
+      vp.scrollTop = Math.max(0, Math.round((vp.scrollHeight - vp.clientHeight) / 2));
+    }
+    drawPreviewRulers();
+    paintStageOverlay(getActiveCard());
+  };
   await ensureSymbolsCatalog();
 
   if (!card.project_id && (card.official_name || card.original_name || card.name)) {
@@ -2596,6 +2767,7 @@ async function openDetail(cardId) {
         state.faceIndex = proj.faces?.[0]?.face_index ?? 0;
         syncProjectFaceSelect();
         await showProjectFace(state.faceIndex);
+        requestAnimationFrame(centerStageOnOpen);
         persistState(true);
         return;
       }
@@ -2611,6 +2783,7 @@ async function openDetail(cardId) {
         state.faceIndex = project.faces?.[0]?.face_index ?? 0;
         syncProjectFaceSelect();
         await showProjectFace(state.faceIndex);
+        requestAnimationFrame(centerStageOnOpen);
         return;
       }
     } catch {}
@@ -2618,7 +2791,8 @@ async function openDetail(cardId) {
 
   state.project = null;
   populateDetailControls(card);
-  renderCardCanvas(card);
+  await renderCardCanvas(card);
+  requestAnimationFrame(centerStageOnOpen);
 }
 
 function updateSetPreviewIcon(setCode, rarity) {
@@ -2711,8 +2885,16 @@ function populateDetailControls(card) {
   if (hideSetEl) hideSetEl.checked = Boolean(card.layout?.set_symbol?.hidden);
   updateSetPreviewIcon(card.set || 'mtg', card.rarity || 'common');
   renderSetSymbolPickerGrid(card.set || 'mtg', card.rarity || 'common', '');
+  const toResolved = resolveTitleAndOfficialLayout(card, currentProjectFace());
   document.getElementById('cb-color-title').value = card.layout?.title?.color || '#111111';
-  document.getElementById('cb-color-official').value = card.layout?.official_title?.color || '#111111';
+  document.getElementById('cb-color-official').value = toResolved.official?.color
+    || (card.layout?.official_title?._custom_color ? card.layout.official_title.color : (supportsNicknameBar(currentProjectFace(), card) && !card.hidden_layers?.nickname_box ? '#f2f2f2' : (card.layout?.title?.color || '#111111')));
+  const nickBarCheck = document.getElementById('cb-official-nickname-bar');
+  if (nickBarCheck) {
+    const supNick = supportsNicknameBar(currentProjectFace(), card);
+    nickBarCheck.disabled = !supNick;
+    nickBarCheck.checked = supNick && !card.hidden_layers?.nickname_box;
+  }
   document.getElementById('cb-color-type').value = card.layout?.type_line?.color || '#111111';
   document.getElementById('cb-color-oracle').value = card.layout?.oracle_box?.color || '#111111';
   document.getElementById('cb-color-pt').value = card.layout?.pt_text?.color || '#111111';
@@ -2972,6 +3154,15 @@ function bindDetailEvents() {
     if (face) applyTemplateLayoutToFace(card, face, styleKey);
     const sel = document.getElementById('cb-detail-style-select');
     if (sel) sel.value = styleKey;
+    const nickBarCheck = document.getElementById('cb-official-nickname-bar');
+    if (nickBarCheck) {
+      const supNick = supportsNicknameBar(face, card);
+      nickBarCheck.disabled = !supNick;
+      nickBarCheck.checked = supNick && !card.hidden_layers?.nickname_box;
+    }
+    const toRes = resolveTitleAndOfficialLayout(card, face);
+    const offColorEl = document.getElementById('cb-color-official');
+    if (offColorEl && toRes.official?.color) offColorEl.value = toRes.official.color;
     layerManager.render(card);
     renderFrameSelectors(card);
     renderCardCanvas(card);
@@ -3050,10 +3241,43 @@ function bindDetailEvents() {
       const offEl = document.getElementById('cb-field-official-name');
       if (offEl) offEl.value = c.official_name || '';
     }
+    const toRes = resolveTitleAndOfficialLayout(c, currentProjectFace());
+    const offColorEl = document.getElementById('cb-color-official');
+    if (offColorEl && toRes.official?.color) offColorEl.value = toRes.official.color;
+    layerManager?.render(c);
   });
   syncField('cb-field-official-name', (c, v) => {
     c._official_manually_edited = true;
     c.official_name = v;
+    const toRes = resolveTitleAndOfficialLayout(c, currentProjectFace());
+    const offColorEl = document.getElementById('cb-color-official');
+    if (offColorEl && toRes.official?.color) offColorEl.value = toRes.official.color;
+    layerManager?.render(c);
+  });
+  document.getElementById('cb-official-nickname-bar')?.addEventListener('change', (e) => {
+    const c = getActiveCard();
+    if (!c) return;
+    pushUndoState(c);
+    c.hidden_layers = c.hidden_layers || {};
+    if (e.target.checked) {
+      delete c.hidden_layers.nickname_box;
+    } else {
+      c.hidden_layers.nickname_box = true;
+    }
+    if (c.layout?.official_title) {
+      delete c.layout.official_title._custom_pos;
+      delete c.layout.official_title._custom_size;
+      delete c.layout.official_title._custom_color;
+    }
+    if (c.layout?.title) {
+      delete c.layout.title._custom_pos;
+    }
+    const toRes = resolveTitleAndOfficialLayout(c, currentProjectFace());
+    const offColorEl = document.getElementById('cb-color-official');
+    if (offColorEl && toRes.official?.color) offColorEl.value = toRes.official.color;
+    layerManager?.render(c);
+    renderCardCanvas(c);
+    persistState(true);
   });
   syncField('cb-field-mana', (c, v) => { c.mana_cost = v; });
   syncField('cb-field-type', (c, v) => { c.type_line = v; });
@@ -3108,6 +3332,7 @@ function bindDetailEvents() {
       c.layout = c.layout || {};
       c.layout[layoutKey] = c.layout[layoutKey] || {};
       c.layout[layoutKey].color = v;
+      if (layoutKey === 'official_title') c.layout[layoutKey]._custom_color = true;
     });
   };
   bindTextColor('cb-color-title', 'title');
@@ -3277,15 +3502,20 @@ function bindDetailEvents() {
   }
 
   function isFramePixelOpaque(card, layerKey, mx, my) {
+    if (mx < 0 || mx > 750 || my < 0 || my > 1050) return false;
     const crop = card.layer_crops?.[layerKey];
     if (crop && crop.w > 0 && crop.h > 0) {
       if (mx < crop.x || mx > crop.x + crop.w || my < crop.y || my > crop.y + crop.h) return false;
     }
     const base = baseLayerKey(layerKey, card);
     const fc = card.frame_components || {};
-    const relPath = fc[layerKey] || fc[base] || (FRAME_DERIVED_LAYERS.has(base) ? fc.background : '');
-    if (!relPath) return false;
     const face = currentProjectFace();
+    if (base === 'nickname_box') {
+      if (!isNicknameBarActive(card, face)) return false;
+    } else {
+      const relPath = fc[layerKey] || fc[base] || (FRAME_DERIVED_LAYERS.has(base) ? fc.background : '');
+      if (!relPath) return false;
+    }
     if (base === 'background' || base === 'pinlines') {
       const L = ensureCardLayout(card);
       const a = L.art;
@@ -3427,12 +3657,21 @@ function bindDetailEvents() {
   function syncTextSizeInputs(card) {
     if (!card) return;
     const L = ensureCardLayout(card);
+    const toRes = resolveTitleAndOfficialLayout(card, currentProjectFace());
     document.querySelectorAll('.cb-text-size-input').forEach((inp) => {
       const k = inp.dataset.sizeKey;
       if (k === 'mana_cost' || k === 'adventure_mana_cost') inp.value = Math.round(L[k]?.size ?? 35);
       else if (k === 'set_symbol') inp.value = Math.round(L.set_symbol?.size ?? 41);
+      else if (k === 'official_title') inp.value = Math.round(toRes.official?.font_size ?? (L.official_title?._custom_size ? L.official_title.font_size : (supportsNicknameBar(currentProjectFace(), card) && !card.hidden_layers?.nickname_box ? 20 : 17)));
+      else if (k === 'title') inp.value = Math.round(toRes.title?.font_size ?? L.title?.font_size ?? 32);
       else if (L[k]) inp.value = Math.round(L[k].font_size ?? 24);
     });
+    const nickBarCheck = document.getElementById('cb-official-nickname-bar');
+    if (nickBarCheck) {
+      const supNick = supportsNicknameBar(currentProjectFace(), card);
+      nickBarCheck.disabled = !supNick;
+      nickBarCheck.checked = supNick && !card.hidden_layers?.nickname_box;
+    }
   }
 
   function openTextPopover(textKey, focusInput = false) {
@@ -3505,7 +3744,10 @@ function bindDetailEvents() {
       if (!Number.isFinite(val)) return;
       if (k === 'mana_cost' || k === 'adventure_mana_cost') L[k].size = Math.max(14, Math.min(64, val));
       else if (k === 'set_symbol') L.set_symbol.size = Math.max(14, Math.min(72, val));
-      else if (L[k]) L[k].font_size = Math.max(10, Math.min(72, val));
+      else if (L[k]) {
+        L[k].font_size = Math.max(10, Math.min(72, val));
+        if (k === 'official_title') L[k]._custom_size = true;
+      }
       scheduleRender(card);
       persistState(true);
     });
@@ -3622,12 +3864,18 @@ function bindDetailEvents() {
       const L = ensureCardLayout(card);
       const isMovableKey = targetKey === 'art' || targetKey.startsWith('shape:') || Boolean(L[targetKey]);
       if (isMovableKey) {
+        const initialLayout = JSON.parse(JSON.stringify(L));
+        if (targetKey === 'title' || targetKey === 'official_title') {
+          const toSeed = resolveTitleAndOfficialLayout(card, currentProjectFace());
+          if (targetKey === 'title' && toSeed.title) Object.assign(initialLayout.title, toSeed.title);
+          if (targetKey === 'official_title' && toSeed.official) Object.assign(initialLayout.official_title, toSeed.official);
+        }
         dragState = {
           mode: 'move',
           key: targetKey,
           startX: mx,
           startY: my,
-          initialLayout: JSON.parse(JSON.stringify(L)),
+          initialLayout,
           initialShapes: JSON.parse(JSON.stringify(card.shapes || [])),
           changed: false,
           preDragSnap,
@@ -3705,6 +3953,11 @@ function bindDetailEvents() {
     const L = ensureCardLayout(card);
     const preDragSnap = cloneCardSnapshot(card);
     const initialLayout = JSON.parse(JSON.stringify(L));
+    if (hit.key === 'title' || hit.key === 'official_title') {
+      const toSeed = resolveTitleAndOfficialLayout(card, currentProjectFace());
+      if (hit.key === 'title' && toSeed.title) Object.assign(initialLayout.title, toSeed.title);
+      if (hit.key === 'official_title' && toSeed.official) Object.assign(initialLayout.official_title, toSeed.official);
+    }
     const initialShapes = JSON.parse(JSON.stringify(card.shapes || []));
     if (hit.type === 'handle') {
       dragState = { mode: 'resize', key: hit.key, handle: hit.handle, startX: mx, startY: my, initialLayout, initialShapes, changed: false, preDragSnap };
@@ -3723,15 +3976,19 @@ function bindDetailEvents() {
     }
   };
 
-  canvas.addEventListener('mousedown', handleStageMouseDown);
-  document.getElementById('cb-project-canvas')?.addEventListener('mousedown', handleStageMouseDown);
-  // Workspace Zoom (Ctrl+Scroll + topbar buttons) & Panning (Space+Drag, Middle-Click+Drag, or Grid-Drag)
+  // Workspace Zoom (Ctrl+Scroll + topbar buttons), Scroll Sync & Panning (Space+Drag, Middle-Click+Drag, or Empty-Grid-Drag)
   const stageViewport = document.getElementById('cb-stage-viewport') || document.querySelector('.cb-stage');
   const centerStageViewport = () => {
     if (!stageViewport) return;
     stageViewport.scrollLeft = Math.max(0, Math.round((stageViewport.scrollWidth - stageViewport.clientWidth) / 2));
     stageViewport.scrollTop = Math.max(0, Math.round((stageViewport.scrollHeight - stageViewport.clientHeight) / 2));
+    drawPreviewRulers();
+    paintStageOverlay(getActiveCard());
   };
+  stageViewport?.addEventListener('scroll', () => {
+    drawPreviewRulers();
+    paintStageOverlay(getActiveCard());
+  }, { passive: true });
   stageViewport?.addEventListener('wheel', (evt) => {
     if (!(evt.ctrlKey || evt.metaKey)) return;
     evt.preventDefault();
@@ -3768,29 +4025,56 @@ function bindDetailEvents() {
     }
   });
 
-  // Panning via Space+Drag, Middle-Click+Drag, or dragging on the empty grid background;
-  // a plain click on the empty grid (without dragging) deselects everything.
+  // Unified workspace mousedown: handles out-of-bounds resize handles/elements anywhere in the workspace,
+  // while panning or deselecting when clicking on truly empty pasteboard grid.
   stageViewport?.addEventListener('mousedown', (evt) => {
     const onInteractiveUi = Boolean(evt.target.closest('button, input, select, textarea, label, .cb-ps-toolbox, .cb-text-popover'));
     if (onInteractiveUi) return;
-    const onCanvas = Boolean(evt.target.closest('#card-canvas, #cb-project-canvas'));
     const isMiddle = evt.button === 1;
-    const shouldPan = isMiddle || spacePanHeld || (!onCanvas && evt.button === 0);
-    if (!shouldPan) return;
     if (isMiddle || spacePanHeld) {
       evt.preventDefault();
       evt.stopPropagation();
+      workspacePan = {
+        startX: evt.clientX,
+        startY: evt.clientY,
+        scrollLeft: stageViewport.scrollLeft,
+        scrollTop: stageViewport.scrollTop,
+        moved: false,
+        startedOnEmptyGrid: false,
+      };
+      stageViewport.classList.add('is-panning');
+      return;
     }
+    if (evt.button !== 0) return;
+
+    const card = getActiveCard();
+    if (card && interactiveCheck?.checked) {
+      if (activeTool !== 'select') {
+        handleStageMouseDown(evt);
+        return;
+      }
+      if (evt.shiftKey && !evt.ctrlKey && !evt.metaKey && (activeCropLayerKey || selectedElementKey)) {
+        handleStageMouseDown(evt);
+        return;
+      }
+      const { x: mx, y: my } = getCanvasMouseCoords(evt);
+      const hits = findAllHitTargets(mx, my, card, Boolean(evt.ctrlKey || evt.metaKey));
+      if (hits.length > 0) {
+        handleStageMouseDown(evt);
+        return;
+      }
+    }
+
     workspacePan = {
       startX: evt.clientX,
       startY: evt.clientY,
       scrollLeft: stageViewport.scrollLeft,
       scrollTop: stageViewport.scrollTop,
       moved: false,
-      startedOnEmptyGrid: !onCanvas && !isMiddle && !spacePanHeld,
+      startedOnEmptyGrid: true,
     };
     stageViewport.classList.add('is-panning');
-  }, true);
+  });
 
   window.addEventListener('mousemove', (evt) => {
     if (!workspacePan || !stageViewport) return;
@@ -3819,7 +4103,7 @@ function bindDetailEvents() {
       layerManager?.setSelected(null);
       closeTextPopover();
       if (hadSelection) {
-        renderCardCanvas(card);
+        paintStageOverlay(card);
         persistState(true);
       }
     }
@@ -3828,30 +4112,35 @@ function bindDetailEvents() {
   window.addEventListener('mousemove', (evt) => {
     const card = getActiveCard();
     if (!card || detailView.style.display === 'none') return;
+    const wsMain = document.getElementById('cb-workspace-main');
+    const wsRect = wsMain?.getBoundingClientRect();
+    const inWorkspace = wsRect
+      ? (evt.clientX >= wsRect.left && evt.clientX <= wsRect.right && evt.clientY >= wsRect.top && evt.clientY <= wsRect.bottom)
+      : true;
     const { x: mx, y: my } = getCanvasMouseCoords(evt);
-    rulerCursorPos = (mx >= 0 && mx <= 750 && my >= 0 && my <= 1050) ? { x: mx, y: my } : { x: null, y: null };
+    rulerCursorPos = inWorkspace ? { x: mx, y: my } : { x: null, y: null };
     drawPreviewRulers();
 
     if (!dragState) {
       const activeStage = getActiveStageCanvas();
       if (!interactiveCheck?.checked) {
         activeStage.style.cursor = 'default';
+        if (stageViewport) stageViewport.style.cursor = 'default';
         return;
       }
       if (activeTool !== 'select') {
         activeStage.style.cursor = 'crosshair';
+        if (stageViewport) stageViewport.style.cursor = 'crosshair';
         return;
       }
-      const hit = findHitTarget(mx, my, card);
+      const hit = inWorkspace ? findHitTarget(mx, my, card) : null;
       const prevHover = hoveredElementKey;
       hoveredElementKey = hit ? hit.key : null;
-      activeStage.style.cursor = hit ? hit.cursor : 'default';
+      const cur = hit ? hit.cursor : 'default';
+      activeStage.style.cursor = cur;
+      if (stageViewport && !spacePanHeld && !workspacePan) stageViewport.style.cursor = cur;
       if (prevHover !== hoveredElementKey) {
-        if (state.project && currentProjectFace() && _projectCleanReady) {
-          paintProjectWithOverlays(document.getElementById('cb-project-canvas'), card);
-        } else {
-          scheduleRender(card);
-        }
+        paintStageOverlay(card);
       }
       return;
     }
@@ -3925,8 +4214,16 @@ function bindDetailEvents() {
         activeCenterGuides = { x: sn.snapX, y: sn.snapY, xLabel: sn.xLabel, yLabel: sn.yLabel };
         L.art.x = sn.x; L.art.y = sn.y;
       }
-      else if (k === 'title') { L.title.x = init.title.x + dx; L.title.y = init.title.y + dy; }
-      else if (k === 'official_title') { L.official_title.x = init.official_title.x + dx; L.official_title.y = init.official_title.y + dy; }
+      else if (k === 'title') {
+        L.title.x = init.title.x + dx;
+        L.title.y = init.title.y + dy;
+        if (dragState.changed) L.title._custom_pos = true;
+      }
+      else if (k === 'official_title') {
+        L.official_title.x = init.official_title.x + dx;
+        L.official_title.y = init.official_title.y + dy;
+        if (dragState.changed) L.official_title._custom_pos = true;
+      }
       else if (k === 'mana_cost') { L.mana_cost.x = init.mana_cost.x + dx; L.mana_cost.y = init.mana_cost.y + dy; }
       else if (k === 'type_line') { L.type_line.x = init.type_line.x + dx; L.type_line.y = init.type_line.y + dy; }
       else if (k === 'set_symbol') { L.set_symbol.x = init.set_symbol.x + dx; L.set_symbol.y = (init.set_symbol.y ?? 620) + dy; }
@@ -4016,11 +4313,19 @@ function bindDetailEvents() {
         if (h.includes('n')) { const ph = init[k].h - dy; if (ph >= 40) { nh = ph; ny = init[k].y + dy; } }
         L[k].x = nx; L[k].y = ny; L[k].w = nw; L[k].h = nh;
       } else if (['title', 'type_line', 'official_title', 'adventure_title', 'adventure_type_line'].includes(k)) {
-        if (h.includes('e')) L[k].max_w = Math.max(100, (init[k].max_w || 470) + dx);
-        if (h.includes('w')) { L[k].x = init[k].x + dx; L[k].max_w = Math.max(100, (init[k].max_w || 470) - dx); }
+        if (h.includes('e')) {
+          L[k].max_w = Math.max(100, (init[k].max_w || 470) + dx);
+          if (dragState.changed && (k === 'title' || k === 'official_title')) L[k]._custom_pos = true;
+        }
+        if (h.includes('w')) {
+          L[k].x = init[k].x + dx;
+          L[k].max_w = Math.max(100, (init[k].max_w || 470) - dx);
+          if (dragState.changed && (k === 'title' || k === 'official_title')) L[k]._custom_pos = true;
+        }
         if (h.includes('s') || h.includes('n')) {
           const df = h.includes('s') ? dy : -dy;
           L[k].font_size = Math.max(10, Math.min(72, (init[k].font_size || 28) + df * 0.5));
+          if (dragState.changed && k === 'official_title') L[k]._custom_size = true;
         }
       } else if (k === 'mana_cost' || k === 'adventure_mana_cost') {
         const delta = h.includes('s') || h.includes('e') ? dy + dx * 0.3 : -(dy + dx * 0.3);
@@ -4414,12 +4719,11 @@ function bindChangeArtModal() {
   document.getElementById('cb-ca-wm-q')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchWikimediaArt(); });
   const upInput = document.getElementById('cb-ca-upload-input');
   document.getElementById('cb-ca-upload-btn').addEventListener('click', () => upInput.click());
-  upInput.addEventListener('change', () => {
+  upInput.addEventListener('change', async () => {
     const file = upInput.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => selectArt(reader.result, '');
-    reader.readAsDataURL(file);
+    const relPath = await uploadArtFile(file);
+    selectArt(relPath, '');
   });
 }
 
@@ -4553,6 +4857,7 @@ async function showProjectFace(faceIndex) {
     await renderProjectFace(face, _projectCleanCanvas, {
       card,
       set_symbol: state.project?.set_symbol,
+      resolveArtUrl: toSameOriginUrl,
     });
     canvasEl.width = _projectCleanCanvas.width;
     canvasEl.height = _projectCleanCanvas.height;
@@ -4711,6 +5016,7 @@ async function exportCard() {
   if (card && face) syncProjectFaceFromCard(card, face);
   const payload = {
     project_id: state.project.project_id,
+    root_dir: getActiveRootDir(),
     face_index: state.faceIndex,
     text_layers: face?.text_layers || null,
     frame_spec: card ? await buildCardExportSpec(card, face, { set_symbol: state.project?.set_symbol }) : null,
@@ -4748,19 +5054,25 @@ async function applyProjectArt(url) {
   }
   state.dirty = true;
   const canvasEl = document.getElementById('cb-project-canvas');
-  if (canvasEl) await renderProjectFace(face, canvasEl, { card, set_symbol: state.project?.set_symbol });
+  if (canvasEl) await renderProjectFace(face, canvasEl, { card, set_symbol: state.project?.set_symbol, resolveArtUrl: toSameOriginUrl });
 }
 
-async function upscaleDataUrl(dataUrl, factor) {
-  const img = await loadImageElement(dataUrl);
-  const target = document.createElement('canvas');
-  target.width = img.naturalWidth * factor;
-  target.height = img.naturalHeight * factor;
-  const targetCtx = target.getContext('2d');
-  targetCtx.imageSmoothingEnabled = true;
-  targetCtx.imageSmoothingQuality = 'high';
-  targetCtx.drawImage(img, 0, 0, target.width, target.height);
-  return target.toDataURL('image/png');
+async function upscaleArtFile(source, factor, name = 'art.png') {
+  const objectUrl = source instanceof File ? URL.createObjectURL(source) : '';
+  try {
+    const img = await loadImageElement(objectUrl || toSameOriginUrl(source));
+    const target = document.createElement('canvas');
+    target.width = img.naturalWidth * factor;
+    target.height = img.naturalHeight * factor;
+    const targetCtx = target.getContext('2d');
+    targetCtx.imageSmoothingEnabled = true;
+    targetCtx.imageSmoothingQuality = 'high';
+    targetCtx.drawImage(img, 0, 0, target.width, target.height);
+    const blob = await new Promise((resolve) => target.toBlob(resolve, 'image/png'));
+    return new File([blob], name, { type: 'image/png' });
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 function openArtMenu() {
@@ -4775,13 +5087,11 @@ function openArtMenu() {
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
-    const raw = await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.readAsDataURL(file);
-    });
     const factor = Number(document.getElementById('cb-ca-upscale')?.value || 1);
-    await applyProjectArt(factor > 1 ? await upscaleDataUrl(raw, factor) : raw);
+    const toUpload = factor > 1
+      ? await upscaleArtFile(file, factor, file.name.replace(/\.[^.]+$/, '') + '.png')
+      : file;
+    await applyProjectArt(await uploadArtFile(toUpload));
     menu.remove();
   });
   const uploadBtn = document.createElement('button');
@@ -4805,7 +5115,7 @@ function openArtMenu() {
   upscaleBtn.addEventListener('click', async () => {
     const face = currentProjectFace();
     const factor = Number(document.getElementById('cb-ca-upscale')?.value || 1);
-    if (face?.art_layer?.url && factor > 1) await applyProjectArt(await upscaleDataUrl(face.art_layer.url, factor));
+    if (face?.art_layer?.url && factor > 1) await applyProjectArt(await uploadArtFile(await upscaleArtFile(face.art_layer.url, factor)));
     menu.remove();
   });
   menu.append(uploadBtn, searchBtn, upscaleBtn, fileInput);
@@ -4891,14 +5201,20 @@ function bindProjectPanels() {
     toolColorEl.addEventListener('input', applyToolColorToSelected);
     toolColorEl.addEventListener('change', applyToolColorToSelected);
   }
+  const syncStageMetrics = () => {
+    drawPreviewRulers();
+    paintStageOverlay(getActiveCard());
+  };
   if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(() => drawPreviewRulers());
+    const ro = new ResizeObserver(syncStageMetrics);
     const pCanvas = document.getElementById('cb-project-canvas');
     const lCanvas = document.getElementById('card-canvas');
+    const wsMain = document.getElementById('cb-workspace-main');
     if (pCanvas) ro.observe(pCanvas);
     if (lCanvas) ro.observe(lCanvas);
+    if (wsMain) ro.observe(wsMain);
   }
-  window.addEventListener('resize', drawPreviewRulers);
+  window.addEventListener('resize', syncStageMetrics);
   document.getElementById('cb-replace-art-btn')?.addEventListener('click', openArtMenu);
 }
 
