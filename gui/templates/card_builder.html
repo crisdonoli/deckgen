@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>Card Builder - DeckGen Studio</title>
-  <link rel="stylesheet" href="/static/css/main.css?v=96">
+  <link rel="stylesheet" href="/static/css/main.css?v=99">
   <style>
     @font-face {
       font-family: "BelerenLocal";
@@ -115,7 +115,7 @@
       word-break: break-word;
     }
   </style>
-  <script type="module" src="/static/js/card_builder.js?v=102"></script>
+  <script type="module" src="/static/js/card_builder.js?v=109"></script>
 </head>
 <body>
   $navbar
@@ -170,6 +170,12 @@
                 <button type="button" class="btn btn-sm btn-primary cb-view-btn" data-view="grid" title="Thumbnail grid view"><i data-ico="grid"></i></button>
                 <button type="button" class="btn btn-sm cb-view-btn" data-view="large" title="Large single-card view (Prev/Next)"><i data-ico="card"></i></button>
               </div>
+              <select id="cb-face-toggle" class="select" style="width:auto;" title="Show Front or Back faces on the board">
+                <option value="front">Front</option>
+                <option value="back">Back</option>
+              </select>
+              <button type="button" id="cb-default-back-btn" class="btn btn-sm" title="Upload the default back used by every card without a custom back"><i data-ico="image"></i> Default Back</button>
+              <input type="file" id="cb-default-back-input" accept=".png,.jpg,.jpeg,.webp" hidden>
               <button type="button" id="cb-select-all-btn" class="btn btn-sm"><i data-ico="check-square"></i> Select All</button>
               <select id="cb-ready-filter" class="select" style="width:auto;" title="Show cards by Ready status">
                 <option value="all">All cards</option>
@@ -190,13 +196,6 @@
           <div id="cb-ready-list" class="cb-ready-list"></div>
           <div style="border-top:1px solid var(--border); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
             <div class="row">
-              <div style="flex:1;">
-                <label class="label" style="margin-top:0;">Destination</label>
-                <select id="cb-export-face" class="select">
-                  <option value="fronts">cards/fronts</option>
-                  <option value="backs">cards/backs</option>
-                </select>
-              </div>
               <div style="flex:1;">
                 <label class="label" style="margin-top:0;">Format</label>
                 <select id="cb-export-format" class="select">
@@ -248,14 +247,6 @@
           <details class="dg-accordion" data-section="art" open>
             <summary><i data-ico="image" data-ico-size="13"></i> Art & Adjustments</summary>
             <div class="accordion-body">
-              <div class="row" style="margin-bottom:6px;">
-                <button type="button" id="cb-change-art-btn" class="btn btn-sm btn-primary" style="flex:1;"><i data-ico="palette" data-ico-size="13"></i> Change Art</button>
-                <button type="button" id="cb-crop-art-btn" class="btn btn-sm" style="flex:1;"><i data-ico="crop" data-ico-size="13"></i> Crop Art</button>
-              </div>
-              <label class="row" style="font-size:11px; cursor:pointer; margin-bottom:6px; background:var(--surface); padding:4px 6px; border:1px solid var(--border); border-radius:var(--radius-sm);" title="Quick preset: places Artwork above Frame, Pinlines, Crown, Title Box & Type Box (and behind Ability Textbox & Border). You can also drag any layer manually in Layer Manager.">
-                <input type="checkbox" id="cb-art-over-top">
-                <span><i data-ico="sparkles" data-ico-size="12"></i> Art Pop-Out (Over Title &amp; Type)</span>
-              </label>
               <label class="row" style="font-size:11px; cursor:pointer; margin-bottom:6px; background:var(--surface); padding:4px 6px; border:1px solid var(--border); border-radius:var(--radius-sm);" title="Hide Scryfall text overlays (useful when importing a complete MPCFill card; you can still enable vector frame layers in Layer Manager)">
                 <input type="checkbox" id="cb-hide-card-text">
                 <span><i data-ico="eye-off" data-ico-size="12"></i> Hide Card Text (Full Card Mode)</span>
@@ -631,7 +622,7 @@
             </div>
             <input type="text" id="cb-qe-filter-input" class="input" placeholder="Filtrar por nombre o tipo...">
           </div>
-          <div id="cb-qe-bulk-frame-bar" class="cb-qe-bulk-bar" style="display:none;">
+          <div id="cb-qe-bulk-frame-bar" class="cb-qe-bulk-bar" style="display:block;">
             <div class="row-between" style="gap:6px; margin-bottom:4px;">
               <strong style="font-size:11px; color:var(--accent);"><span id="cb-qe-bulk-count">0</span> carta(s) seleccionada(s)</strong>
               <button type="button" id="cb-qe-bulk-clear-btn" class="btn btn-sm" style="padding:0px 5px; font-size:10px;" title="Quitar selección">✕</button>
@@ -642,227 +633,14 @@
               <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-extended" data-bulk-frame-fmt="extended">Extended</button>
               <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-borderless" data-bulk-frame-fmt="borderless">Borderless</button>
             </div>
+            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:5px; margin-top:8px;">Brillo del arte (lote):</div>
+            <div class="row" style="gap:6px;">
+              <input type="range" id="cb-qe-bulk-brightness" min="0.3" max="1.8" step="0.05" value="1.0" style="flex:1;">
+              <span id="cb-qe-bulk-brightness-val" style="min-width:36px; font-size:11px;">1.00</span>
+            </div>
           </div>
           <div id="cb-qe-card-list" class="cb-qe-card-list"></div>
         </aside>
-
-        <!-- Center: JSON Property Inspector with App Selectors -->
-        <div class="cb-qe-inspector">
-          <div id="cb-qe-empty-msg" style="display:none; color:var(--text-muted); padding:24px; text-align:center;">
-            Selecciona una carta de la lista izquierda para editar sus propiedades desde su JSON.
-          </div>
-          <div id="cb-qe-inspector-content" class="cb-qe-inspector-content">
-            <div class="cb-qe-card-header">
-              <div style="min-width:0; flex:1;">
-                <div class="row" style="gap:8px; flex-wrap:wrap;">
-                  <h3 id="cb-qe-card-heading" style="margin:0; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">—</h3>
-                  <code id="cb-qe-project-id-badge" class="cb-qe-code-badge" title="Archivo JSON de la carta"></code>
-                </div>
-              </div>
-              <div class="row" style="gap:6px; flex-shrink:0;">
-                <select id="cb-qe-face-select" class="select" style="width:auto; display:none;" title="Cara de la carta"></select>
-                <button type="button" id="cb-qe-open-full-btn" class="btn btn-sm" title="Abrir esta carta en el editor visual de capas">
-                  <i data-ico="layers" data-ico-size="12"></i> Editor Completo
-                </button>
-              </div>
-            </div>
-
-            <!-- Property Selector (filter to one JSON characteristic or show all) -->
-            <div class="cb-qe-prop-bar">
-              <div class="row" style="gap:8px; flex-wrap:wrap; width:100%;">
-                <label for="cb-qe-prop-select" style="font-size:11.5px; font-weight:600; color:var(--text-muted); white-space:nowrap;">Propiedad a editar:</label>
-                <select id="cb-qe-prop-select" class="select" style="width:auto; min-width:220px;">
-                  <option value="all">Todas las características (Resumen rápido)</option>
-                  <option value="titulos">Títulos (title / official_title)</option>
-                  <option value="formato">Formato del Frame (regular · extended · borderless)</option>
-                  <option value="artes">Artes (art_layer.url / artist)</option>
-                  <option value="tipos">Tipos (type_line)</option>
-                  <option value="habilidad">Habilidad (oracle_text)</option>
-                  <option value="flavor">Texto bajo la habilidad (flavor_text)</option>
-                </select>
-                <div class="cb-qe-prop-pills" id="cb-qe-prop-pills">
-                  <button type="button" class="cb-qe-pill active" data-prop="all">Todo</button>
-                  <button type="button" class="cb-qe-pill" data-prop="titulos">Títulos</button>
-                  <button type="button" class="cb-qe-pill" data-prop="formato">Frame</button>
-                  <button type="button" class="cb-qe-pill" data-prop="artes">Artes</button>
-                  <button type="button" class="cb-qe-pill" data-prop="tipos">Tipos</button>
-                  <button type="button" class="cb-qe-pill" data-prop="habilidad">Habilidad</button>
-                  <button type="button" class="cb-qe-pill" data-prop="flavor">Bajo habilidad</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- 1. TÍTULOS -->
-            <div class="cb-qe-section" data-qe-sec="titulos">
-              <div class="cb-qe-sec-head">
-                <strong>Títulos</strong>
-                <code class="cb-qe-json-key">text_layers.title.text · official_title</code>
-              </div>
-              <div class="cb-qe-grid-2">
-                <div>
-                  <div class="row-between">
-                    <label class="label" for="cb-qe-title" style="margin-top:0;">Título Principal</label>
-                    <button type="button" id="cb-qe-restore-title-btn" class="btn btn-sm" style="padding:1px 6px; font-size:10px;" title="Restaurar nombre original de Scryfall">↺ Original</button>
-                  </div>
-                  <input type="text" id="cb-qe-title" class="input" placeholder="Nombre en la carta">
-                </div>
-                <div>
-                  <label class="label" for="cb-qe-official-title" style="margin-top:0;">Subtítulo / Nombre Oficial</label>
-                  <input type="text" id="cb-qe-official-title" class="input" placeholder="Opcional (ej. Sol Ring)">
-                  <label class="row" style="font-size:11px; gap:5px; margin-top:5px; cursor:pointer; color:var(--text-muted);" title="Agrega el marco extendido oficial bajo el Title Box; si se desmarca, desplaza el título hacia arriba y muestra el nombre oficial entre paréntesis">
-                    <input type="checkbox" id="cb-qe-nickname-bar" checked>
-                    <span>Marco extendido bajo el título (Nickname Bar)</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <!-- 2. FORMATO DEL FRAME -->
-            <div class="cb-qe-section" data-qe-sec="formato">
-              <div class="cb-qe-sec-head">
-                <strong>Formato del Frame</strong>
-                <code class="cb-qe-json-key">faces[].template · frame_format</code>
-              </div>
-              <div id="cb-qe-inspector-bulk-note" class="cb-qe-inspector-bulk-note" style="display:none;">
-                <span>Tienes <strong><span id="cb-qe-inspector-bulk-count">0</span> cartas seleccionadas</strong> en la lista. Aplicar formato a todas:</span>
-                <div class="row" style="gap:4px;">
-                  <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn" data-bulk-frame-fmt="regular">Regular</button>
-                  <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-extended" data-bulk-frame-fmt="extended">Extended</button>
-                  <button type="button" class="btn btn-sm cb-qe-bulk-fmt-btn is-borderless" data-bulk-frame-fmt="borderless">Borderless</button>
-                </div>
-              </div>
-              <div class="row" style="gap:10px; flex-wrap:wrap; align-items:stretch;">
-                <div class="cb-qe-frame-cards" id="cb-qe-frame-cards" style="flex:1;">
-                  <button type="button" class="cb-qe-frame-opt" data-frame-fmt="regular">
-                    <span class="cb-qe-frame-title">Regular</span>
-                    <span class="cb-qe-frame-desc">M15 clásico con borde negro y caja estándar</span>
-                  </button>
-                  <button type="button" class="cb-qe-frame-opt" data-frame-fmt="extended">
-                    <span class="cb-qe-frame-title">Extended</span>
-                    <span class="cb-qe-frame-desc">Arte extendido hacia los laterales (M15Extended)</span>
-                  </button>
-                  <button type="button" class="cb-qe-frame-opt" data-frame-fmt="borderless">
-                    <span class="cb-qe-frame-title">Borderless</span>
-                    <span class="cb-qe-frame-desc">Arte completo sin borde y texto claro (M15Borderless)</span>
-                  </button>
-                </div>
-                <div style="min-width:160px;">
-                  <label class="label" for="cb-qe-frame-select" style="margin-top:0;">Selector directo</label>
-                  <select id="cb-qe-frame-select" class="select">
-                    <option value="regular">regular (M15Regular)</option>
-                    <option value="extended">extended (M15Extended)</option>
-                    <option value="borderless">borderless (M15Borderless)</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <!-- 3. ARTES -->
-            <div class="cb-qe-section" data-qe-sec="artes">
-              <div class="cb-qe-sec-head">
-                <strong>Artes</strong>
-                <code class="cb-qe-json-key">faces[].art_layer.url · collector_info.artist</code>
-              </div>
-              <div class="cb-qe-grid-2" style="margin-bottom:8px;">
-                <div>
-                  <label class="label" for="cb-qe-art-url" style="margin-top:0;">URL / Origen del Arte</label>
-                  <input type="text" id="cb-qe-art-url" class="input" placeholder="/api/card-builder/asset/... o https://...">
-                </div>
-                <div>
-                  <label class="label" for="cb-qe-artist" style="margin-top:0;">Artista</label>
-                  <input type="text" id="cb-qe-artist" class="input" placeholder="Nombre del ilustrador">
-                </div>
-              </div>
-              <div class="cb-qe-art-picker-box">
-                <div class="row-between" style="flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                  <div class="row" style="gap:4px; flex-wrap:wrap;">
-                    <button type="button" class="btn btn-sm btn-primary cb-qe-art-tab" data-art-src="scryfall">Scryfall Prints</button>
-                    <button type="button" class="btn btn-sm cb-qe-art-tab" data-art-src="json">HD JSONs</button>
-                    <button type="button" class="btn btn-sm cb-qe-art-tab" data-art-src="mpcfill">MPCFill</button>
-                    <button type="button" class="btn btn-sm" id="cb-qe-art-upload-btn"><i data-ico="upload" data-ico-size="12"></i> Subir Imagen</button>
-                    <input type="file" id="cb-qe-art-upload-input" accept=".png,.jpg,.jpeg,.webp" hidden>
-                  </div>
-                  <button type="button" class="btn btn-sm" id="cb-qe-open-art-modal-btn" title="Abrir modal completo de artes (incluye Wikimedia / Pinterest)">
-                    <i data-ico="palette" data-ico-size="12"></i> Más fuentes...
-                  </button>
-                </div>
-                <div class="row" style="gap:6px; margin-bottom:8px;">
-                  <input type="text" id="cb-qe-art-query" class="input" placeholder="Buscar ilustraciones para esta carta...">
-                  <button type="button" id="cb-qe-art-search-btn" class="btn btn-sm btn-primary">Buscar</button>
-                </div>
-                <div id="cb-qe-art-results" class="cb-qe-art-results"></div>
-              </div>
-            </div>
-
-            <!-- 4. TIPOS -->
-            <div class="cb-qe-section" data-qe-sec="tipos">
-              <div class="cb-qe-sec-head">
-                <strong>Tipos</strong>
-                <code class="cb-qe-json-key">text_layers.type_line.text</code>
-              </div>
-              <label class="label" for="cb-qe-type-line" style="margin-top:0;">Línea de Tipo Completa</label>
-              <input type="text" id="cb-qe-type-line" class="input" placeholder="e.g. Legendary Creature — Human Wizard">
-              <div class="cb-qe-type-helpers">
-                <div>
-                  <span class="cb-qe-mini-lbl">Supertipos (clic para alternar):</span>
-                  <div class="cb-qe-chip-row" id="cb-qe-supertypes">
-                    <button type="button" class="cb-qe-chip" data-supertype="Legendary">Legendary</button>
-                    <button type="button" class="cb-qe-chip" data-supertype="Basic">Basic</button>
-                    <button type="button" class="cb-qe-chip" data-supertype="Snow">Snow</button>
-                    <button type="button" class="cb-qe-chip" data-supertype="Token">Token</button>
-                  </div>
-                </div>
-                <div>
-                  <span class="cb-qe-mini-lbl">Tipos de carta (clic para alternar):</span>
-                  <div class="cb-qe-chip-row" id="cb-qe-cardtypes">
-                    <button type="button" class="cb-qe-chip" data-cardtype="Creature">Creature</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Artifact">Artifact</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Enchantment">Enchantment</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Instant">Instant</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Sorcery">Sorcery</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Planeswalker">Planeswalker</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Land">Land</button>
-                    <button type="button" class="cb-qe-chip" data-cardtype="Battle">Battle</button>
-                  </div>
-                </div>
-                <div>
-                  <label class="cb-qe-mini-lbl" for="cb-qe-subtypes">Subtipos (después de "—"):</label>
-                  <input type="text" id="cb-qe-subtypes" class="input" placeholder="e.g. Elf Druid" style="margin-top:2px;">
-                </div>
-              </div>
-            </div>
-
-            <!-- 5. HABILIDAD -->
-            <div class="cb-qe-section" data-qe-sec="habilidad">
-              <div class="cb-qe-sec-head">
-                <strong>Habilidad (Reglas / Oracle)</strong>
-                <code class="cb-qe-json-key">text_layers.oracle_text.text</code>
-              </div>
-              <div class="cb-qe-symbol-bar" id="cb-qe-symbol-bar" title="Clic para insertar símbolo de la app en el texto de habilidad"></div>
-              <textarea id="cb-qe-oracle" class="textarea" rows="4" placeholder="Texto de reglas / habilidades de la carta..."></textarea>
-            </div>
-
-            <!-- 6. TEXTO BAJO LA HABILIDAD -->
-            <div class="cb-qe-section" data-qe-sec="flavor">
-              <div class="cb-qe-sec-head">
-                <div class="row" style="gap:8px;">
-                  <strong>Texto bajo la habilidad (Flavor Text)</strong>
-                  <code class="cb-qe-json-key">text_layers.flavor_text.text</code>
-                </div>
-                <button type="button" id="cb-qe-clear-flavor-btn" class="btn btn-sm" style="padding:1px 7px; font-size:10.5px;">Limpiar</button>
-              </div>
-              <textarea id="cb-qe-flavor" class="textarea" rows="2" placeholder="Texto de ambientación en cursiva bajo la línea divisoria (vacío para ocultar)..."></textarea>
-            </div>
-
-            <!-- Live JSON Readout of Selected Card -->
-            <details class="dg-accordion" id="cb-qe-card-json-details">
-              <summary><i data-ico="code" data-ico-size="13"></i> Vista JSON directa de esta carta</summary>
-              <div class="accordion-body" style="padding:8px;">
-                <pre id="cb-qe-card-json-preview" class="cb-qe-json-pre"></pre>
-              </div>
-            </details>
-          </div>
-        </div>
 
         <!-- Right: Live Card Render Preview -->
         <aside class="cb-qe-preview-pane">

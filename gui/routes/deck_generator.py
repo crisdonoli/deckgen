@@ -4,16 +4,17 @@ import io
 import os
 import shutil
 import time
+import urllib.parse
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
-from config import DPI, PREVIEW_CACHE_DIR, RENDER_CACHE_DIR
+from config import DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, RENDER_CACHE_DIR
 from core.pdf_build import IMAGE_EXTS, build_pdf, image_to_standard_pdf
 from core.workspace import check_dir_collision, ensure_workspace_subdirs, load_project_from_dir, resolve_collision_target
 from services.card_project import ScryfallError, register_card_project, resolve_card
-from services.deck_service import build_card_project, build_deck_sheets, dfc_back_pairs
+from services.deck_service import build_card_project, build_deck_sheets, card_copy_counts, dfc_back_pairs
 
 router = APIRouter(prefix="/api/deck")
 
@@ -128,6 +129,7 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
     generic_back = payload.get("generic_back") or None
     custom_backs = payload.get("custom_backs") or {}
     dfc_pairs = dfc_back_pairs(root_dir)
+    card_counts = card_copy_counts(root_dir)
     dfc_as_backs = bool(payload.get("dfc_backs"))
     back_offset_mm = (payload.get("back_offset_x", 0.0), payload.get("back_offset_y", 0.0))
     bleed_mm = float(payload.get("bleed_mm", 0.0) or 0.0)
@@ -157,6 +159,7 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
                 paired_backs_dir=os.path.join(root_dir, "cards", "backs") if root_dir else None,
                 back_offset_mm=back_offset_mm,
                 bleed_mm=bleed_mm,
+                card_counts=card_counts,
             ),
         )
     except Exception as exc:
@@ -198,6 +201,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     generic_back = payload.get("generic_back") or None
     custom_backs = payload.get("custom_backs") or {}
     dfc_pairs = dfc_back_pairs(root_dir)
+    card_counts = card_copy_counts(root_dir)
     dfc_as_backs = bool(payload.get("dfc_backs"))
     back_offset_mm = (payload.get("back_offset_x", 0.0), payload.get("back_offset_y", 0.0))
     bleed_mm = float(payload.get("bleed_mm", 0.0) or 0.0)
@@ -237,6 +241,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
                 paired_backs_dir=os.path.join(root_dir, "cards", "backs") if root_dir else None,
                 back_offset_mm=back_offset_mm,
                 bleed_mm=bleed_mm,
+                card_counts=card_counts,
                 progress_cb=_set_progress,
             ),
         )
@@ -254,7 +259,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
         "status": "ok",
         "pdf_path": pdf_path,
         "dest_dir": dest_dir,
-        "download_url": f"/api/deck/download?path={pdf_path}",
+        "download_url": f"/api/deck/download?path={urllib.parse.quote(pdf_path)}",
         "meta": meta,
     }
 
@@ -343,6 +348,98 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
         "grid": [cols, rows],
         "diff_image_data_url": f"data:image/png;base64,{diff_b64}",
     }
+
+
+def _draw_calibration_sheet(paper_w_mm, paper_h_mm, dpi, marker):
+    from PIL import Image, ImageDraw, ImageFont
+    W = round(paper_w_mm * dpi / 25.4)
+    H = round(paper_h_mm * dpi / 25.4)
+
+    def mm(v):
+        return round(v * dpi / 25.4)
+
+    img = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(img)
+    border = mm(10)
+    d.rectangle([border, border, W - border, H - border], outline=(60, 60, 60), width=max(1, mm(0.3)))
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", max(10, mm(2.4)))
+    except Exception:
+        font = ImageFont.load_default()
+    # Ruler along the top edge (X axis, mm from the left border)
+    for x_mm in range(0, int(paper_w_mm) + 1):
+        x = border + mm(x_mm)
+        if x > W - border:
+            break
+        if x_mm % 10 == 0:
+            d.line([x, border, x, border + mm(4)], fill=(40, 40, 40), width=1)
+            d.text((x - mm(3), border + mm(5)), str(x_mm), fill=(40, 40, 40), font=font)
+        elif x_mm % 5 == 0:
+            d.line([x, border, x, border + mm(3)], fill=(150, 150, 150), width=1)
+        else:
+            d.line([x, border, x, border + mm(2)], fill=(150, 150, 150), width=1)
+    # Ruler along the left edge (Y axis, mm from the top border)
+    for y_mm in range(0, int(paper_h_mm) + 1):
+        y = border + mm(y_mm)
+        if y > H - border:
+            break
+        if y_mm % 10 == 0:
+            d.line([border, y, border + mm(4), y], fill=(40, 40, 40), width=1)
+            d.text((border - mm(9), y - mm(2)), str(y_mm), fill=(40, 40, 40), font=font)
+        elif y_mm % 5 == 0:
+            d.line([border, y, border + mm(3), y], fill=(150, 150, 150), width=1)
+        else:
+            d.line([border, y, border + mm(2), y], fill=(150, 150, 150), width=1)
+    # Registration grid every 20mm: '+' on the front sheet, 'o' on the back sheet
+    step = 20
+    s = mm(1.3)
+    for x_mm in range(step, int(paper_w_mm), step):
+        for y_mm in range(step, int(paper_h_mm), step):
+            x = border + mm(x_mm)
+            y = border + mm(y_mm)
+            if x > W - border or y > H - border:
+                continue
+            if marker == '+':
+                d.line([x - s, y, x + s, y], fill=(170, 170, 170), width=1)
+                d.line([x, y - s, x, y + s], fill=(170, 170, 170), width=1)
+            else:
+                d.ellipse([x - s, y - s, x + s, y + s], outline=(170, 170, 170), width=1)
+    # Central crosshair + concentric target rings + 5mm ticks
+    cx, cy = W // 2, H // 2
+    d.line([border, cy, W - border, cy], fill=(200, 200, 200), width=1)
+    d.line([cx, border, cx, H - border], fill=(200, 200, 200), width=1)
+    for r_mm in (5, 10, 15, 20):
+        d.ellipse([cx - mm(r_mm), cy - mm(r_mm), cx + mm(r_mm), cy + mm(r_mm)], outline=(120, 120, 120), width=1)
+    for t in range(-40, 41, 5):
+        if t == 0:
+            continue
+        d.line([cx + mm(t), cy - mm(1.5), cx + mm(t), cy + mm(1.5)], fill=(150, 150, 150), width=1)
+        d.line([cx - mm(1.5), cy + mm(t), cx + mm(1.5), cy + mm(t)], fill=(150, 150, 150), width=1)
+    d.ellipse([cx - mm(0.6), cy - mm(0.6), cx + mm(0.6), cy + mm(0.6)], fill=(200, 0, 0))
+    return img
+
+
+@router.get("/calibration-sheet")
+async def api_deck_calibration_sheet(paper: str = "a4", landscape: bool = False, dpi: int = 300):
+    """Two-page duplex calibration PDF: identical rulers/marks on both faces, the back mirrored.
+
+    Print it duplex (flip on the long edge), hold the sheet against a light and compare the
+    '+' marks of the front with the 'o' marks of the back; the mm the back is shifted is the
+    offset to type into Back offset X/Y below.
+    """
+    from PIL import ImageOps
+    paper = paper if paper in PAPER_SIZES else "a4"
+    pw, ph = PAPER_SIZES[paper]
+    if landscape:
+        pw, ph = ph, pw
+    dpi = max(150, min(600, int(dpi or 300)))
+    front = _draw_calibration_sheet(pw, ph, dpi, '+')
+    back = ImageOps.mirror(_draw_calibration_sheet(pw, ph, dpi, 'o'))
+    buf = io.BytesIO()
+    front.save(buf, format="PDF", resolution=dpi, save_all=True, append_images=[back])
+    buf.seek(0)
+    return Response(content=buf.getvalue(), media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="duplex-calibration-sheet.pdf"'})
 
 
 @router.post("/clear-cache")
@@ -444,7 +541,26 @@ async def api_deck_card_thumb(path: str = Query(...)):
             with tempfile.TemporaryDirectory() as tmp_d:
                 img = render_card_file_to_image(abs_path, 72, tmp_d)
                 img.thumbnail((180, 252))
-                img.save(thumb_path, format="PNG")
+                fd, tmp_thumb = tempfile.mkstemp(dir=PREVIEW_CACHE_DIR, suffix=".tmp")
+                os.close(fd)
+                try:
+                    img.save(tmp_thumb, format="PNG")
+                    os.replace(tmp_thumb, thumb_path)
+                except PermissionError:
+                    if os.path.exists(tmp_thumb):
+                        try:
+                            os.unlink(tmp_thumb)
+                        except OSError:
+                            pass
+                    if not os.path.isfile(thumb_path):
+                        raise
+                except Exception:
+                    if os.path.exists(tmp_thumb):
+                        try:
+                            os.unlink(tmp_thumb)
+                        except OSError:
+                            pass
+                    raise
         await loop.run_in_executor(None, _build)
 
     with open(thumb_path, "rb") as f:

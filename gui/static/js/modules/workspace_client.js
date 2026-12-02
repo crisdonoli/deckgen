@@ -19,7 +19,7 @@ export function recordProjectInHistory(state) {
   const list = getProjectsHistory().filter((p) => p.root_dir !== state.root_dir);
   list.unshift({
     root_dir: state.root_dir,
-    project_name: state.project_name || state.root_dir.split(/[\/]/).filter(Boolean).pop() || 'Proyecto',
+    project_name: state.project_name || state.root_dir.split(/[\/\\]/).filter(Boolean).pop() || 'Proyecto',
     updated_at: state.updated_at || new Date().toISOString(),
   });
   localStorage.setItem(PROJECTS_HISTORY_KEY, JSON.stringify(list.slice(0, 20)));
@@ -219,7 +219,8 @@ export function openFolderBrowserModal(initialPath = '') {
         listEl.appendChild(empty);
       } else {
         data.dirs.forEach((d) => {
-          const fullSub = `${currentDir.replace(/\/$/, '')}/${d}`;
+          const sep = currentDir.includes('\\') ? '\\' : '/';
+          const fullSub = `${currentDir.replace(/[/\\]+$/, '')}${sep}${d}`;
           const item = document.createElement('div');
           item.style.cssText = 'padding:7px 10px; cursor:pointer; border-radius:4px; display:flex; align-items:center; justify-content:space-between; gap:8px; user-select:none;';
           item.innerHTML = `<span>📁 ${d}</span><span style="font-size:10px; color:var(--text-muted); opacity:0.75;">double-click to open</span>`;
@@ -311,7 +312,7 @@ export function promptCollisionResolution(collisionInfo) {
     const msgEl = overlay.querySelector('[data-el="msg"]');
     const verBtn = overlay.querySelector('[data-act="version"]');
     msgEl.textContent = `La carpeta "${collisionInfo.target}" ya contiene archivos. ¿Cómo deseas proceder?`;
-    verBtn.textContent = `Crear versión (${collisionInfo.next_version.split('/').pop()})`;
+    verBtn.textContent = `Crear versión (${collisionInfo.next_version.split(/[/\\]/).pop()})`;
 
     overlay.onclick = (e) => {
       const act = e.target?.getAttribute?.('data-act');

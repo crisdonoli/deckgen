@@ -8,8 +8,8 @@ import {
   setGlobalLoading,
   showToast,
 } from './modules/workspace_client.js?v=24';
-import { CropMaskModal, loadImageElement } from './modules/crop_masks.js?v=3';
-import { LayerEraserModal } from './modules/eraser_modal.js?v=3';
+import { CropMaskModal, loadImageElement } from './modules/crop_masks.js?v=6';
+import { LayerEraserModal } from './modules/eraser_modal.js?v=4';
 import {
   DEFAULT_LAYER_ORDER,
   FRAME_DERIVED_LAYERS,
@@ -19,6 +19,7 @@ import {
   buildCardExportSpec,
   applyTemplateLayoutToFace,
   buildLayoutFromProjectFace,
+  collectorArtistBox,
   ensureSymbolsCatalog,
   getDefaultLayerCropRect,
   getLayerDisplayLabel,
@@ -36,8 +37,8 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=66';
-import { QuickEditor } from './modules/quick_editor.js?v=4';
+} from './modules/layer_manager.js?v=70';
+import { QuickEditor } from './modules/quick_editor.js?v=10';
 
 initThemeAndNavbar('card-builder');
 
@@ -47,6 +48,7 @@ let activeCardId = null;
 let activeTool = 'select';
 let draftShape = null;
 let boardViewMode = 'grid';
+let boardFaceMode = 'front';
 let boardLargeIndex = 0;
 let renderSeq = 0;
 
@@ -86,6 +88,7 @@ const ctx = canvas.getContext('2d');
 
 let layerManager = null;
 let cropModal = null;
+const artworkActions = { change: () => {}, crop: () => {} };
 let quickEditor = null;
 let quickEditArtCallback = null;
 
@@ -120,6 +123,16 @@ async function uploadArtFile(file) {
   if (!resp.ok) throw new Error(`Art upload failed (${resp.status})`);
   const { rel_path } = await resp.json();
   return rel_path;
+}
+
+async function uploadCroppedArt(dataUrl) {
+  if (!getActiveRootDir()) return '';
+  const blob = await (await fetch(dataUrl)).blob();
+  try {
+    return await uploadArtFile(new File([blob], `crop-${Date.now()}.png`, { type: 'image/png' }));
+  } catch {
+    return '';
+  }
 }
 
 function encodeAssetPath(relPath) {
@@ -210,6 +223,109 @@ function cardDisplayName(card) {
   const names = Array.isArray(card?.face_names) ? card.face_names.filter((n) => String(n || '').trim()) : [];
   if (names.length >= 2) return names.join(' // ');
   return card?.name || 'Untitled';
+}
+
+// Back face shown on the board per card: transformed face 2, a per-card custom back, or the
+// workspace default back (state.json card_builder.default_back → /assets/default-back.png).
+function isTransformCard(card) {
+  if (!card) return false;
+  const names = Array.isArray(card.face_names) ? card.face_names.filter((n) => String(n || '').trim()) : [];
+  if (names.length >= 2) return true;
+  if (card.dfc && Array.isArray(card.dfc.face_names) && card.dfc.face_names.length >= 2) return true;
+  const faces = state.project?.faces || [];
+  return faces.length >= 2 && (card.project_id || card.id) === state.project?.project_id;
+}
+
+function defaultBackUrl() {
+  return ensureCardBuilderState().default_back || '/assets/default-back.png';
+}
+
+function cardBackSource(card) {
+  if (isTransformCard(card)) {
+    const face2 = card?.faces_ui?.['1'];
+    const url = face2?.custom_art_data || face2?.art_crop_url
+      || state.project?.faces?.[1]?.art_layer?.url
+      || '';
+    if (url) return { kind: 'transform', url };
+  }
+  if (card?.custom_back) return { kind: 'custom', url: card.custom_back };
+  return { kind: 'default', url: defaultBackUrl() };
+}
+
+function boardThumbSrc(card) {
+  if (boardFaceMode === 'back') return toSameOriginUrl(cardBackSource(card).url);
+  return toSameOriginUrl(card.custom_art_data || card.art_crop_url || '');
+}
+
+function faceBadgeHtml(card) {
+  if (boardFaceMode !== 'back') return dfcBadgeHtml(card);
+  const kind = cardBackSource(card).kind;
+  const label = kind === 'transform' ? 'Back ⇄' : (kind === 'custom' ? 'Back' : 'Back (default)');
+  return `<span class="cb-face-badge" title="Showing the back face">${label}</span>`;
+}
+
+async function handleBoardCardClick(card) {
+  if (boardFaceMode !== 'back') return openDetail(card.id);
+  const src = cardBackSource(card);
+  if (src.kind === 'transform') {
+    await openDetail(card.id);
+    const faces = state.project?.faces || [];
+    const back = faces.find((f, pos) => (f.face_index ?? pos) !== 0);
+    if (!back) return;
+    state.faceIndex = back.face_index ?? 1;
+    syncProjectFaceSelect();
+    await showProjectFace(state.faceIndex);
+    return;
+  }
+  openBackEditor(card);
+}
+
+function openBackEditor(card) {
+  const src = cardBackSource(card);
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay open';
+  overlay.innerHTML = `
+    <div class="modal-content" style="width:420px; max-width:94vw; padding:14px; display:flex; flex-direction:column; gap:10px;">
+      <div class="row-between">
+        <strong data-el="title"></strong>
+        <button type="button" class="btn btn-sm" data-act="close">✕</button>
+      </div>
+      <img data-el="preview" alt="Back" style="width:100%; max-height:300px; object-fit:contain; background:#111; border-radius:6px;">
+      <div class="row" style="gap:6px;">
+        <button type="button" class="btn btn-sm btn-primary" data-act="upload">Subir back personalizado</button>
+        <button type="button" class="btn btn-sm" data-act="default">Usar default</button>
+      </div>
+      <input type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
+    </div>
+  `;
+  overlay.querySelector('[data-el="title"]').textContent = `Back · ${cardDisplayName(card)}`;
+  overlay.querySelector('[data-el="preview"]').src = toSameOriginUrl(src.url);
+  const fileInput = overlay.querySelector('input[type="file"]');
+  const close = () => overlay.remove();
+
+  overlay.querySelector('[data-act="close"]').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  overlay.querySelector('[data-act="upload"]').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    pushUndoState(card);
+    card.custom_back = await uploadArtFile(file);
+    close();
+    await persistState(false);
+    renderLists();
+    showToast('Custom back saved');
+  });
+  overlay.querySelector('[data-act="default"]').addEventListener('click', async () => {
+    if (!card.custom_back) { close(); return; }
+    pushUndoState(card);
+    delete card.custom_back;
+    close();
+    await persistState(false);
+    renderLists();
+    showToast('Using default back');
+  });
+  document.body.appendChild(overlay);
 }
 
 function updateFaceNames(card) {
@@ -998,13 +1114,18 @@ function getInteractiveRegions(card) {
     }
   }
 
+  const artistRegion = (state.project && currentProjectFace())
+    ? collectorArtistBox(card)
+    : {
+        x: L.artist.x,
+        y: L.artist.y - (L.artist.font_size || 16) * 0.9,
+        w: 260,
+        h: (L.artist.font_size || 16) * 1.25,
+      };
   regions.push({
     key: 'artist',
     label: 'Artist',
-    x: L.artist.x,
-    y: L.artist.y - (L.artist.font_size || 16) * 0.9,
-    w: 260,
-    h: (L.artist.font_size || 16) * 1.25,
+    ...artistRegion,
     resizable: true,
   });
   }
@@ -2163,6 +2284,12 @@ async function renderCardCanvas(card, opts = {}) {
       _baseCtx.beginPath();
       _baseCtx.rect(lay.x, lay.y, lay.w, lay.h);
       _baseCtx.clip();
+      if (lay.stretch) {
+        _baseCtx.drawImage(artImg, lay.x, lay.y, lay.w, lay.h);
+        _baseCtx.filter = 'none';
+        _baseCtx.restore();
+        return;
+      }
       const baseScale = Math.max(lay.w / artImg.width, lay.h / artImg.height) * (lay.scale || 1.0);
       const dw = artImg.width * baseScale;
       const dh = artImg.height * baseScale;
@@ -2245,11 +2372,11 @@ function renderLists() {
       const isReady = readySet.has(card.id);
       const row = document.createElement('div');
       row.className = 'cb-list-row';
-      const thumbSrc = toSameOriginUrl(card.custom_art_data || card.art_crop_url || '');
+      const thumbSrc = boardThumbSrc(card);
       row.innerHTML = `
         <img class="cb-list-thumb" src="${thumbSrc}" alt="${card.name || ''}">
         <div style="flex:1; min-width:0;">
-          <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dfcBadgeHtml(card)}${cardDisplayName(card)}</div>
+          <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
           <div style="font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${card.type_line || ''}</div>
         </div>
         <span style="font-size:11px; color:var(--text-muted);">×${card.count || 1}</span>
@@ -2268,14 +2395,14 @@ function renderLists() {
         e.stopPropagation();
         removeCardFromBoard(card.id);
       });
-      row.addEventListener('click', () => openDetail(card.id));
+      row.addEventListener('click', () => handleBoardCardClick(card));
       loadedGrid.appendChild(row);
     });
   } else if (boardViewMode === 'large') {
     boardLargeIndex = Math.max(0, Math.min(filtered.length - 1, boardLargeIndex));
     const card = filtered[boardLargeIndex];
     const isReady = readySet.has(card.id);
-    const thumbSrc = toSameOriginUrl(card.custom_art_data || card.art_crop_url || '');
+    const thumbSrc = boardThumbSrc(card);
 
     const stage = document.createElement('div');
     stage.className = 'cb-large-stage';
@@ -2285,7 +2412,7 @@ function renderLists() {
         <img class="cb-large-thumb" src="${thumbSrc}" alt="${card.name || ''}" title="Click to edit card">
         <div class="row-between" style="gap:8px;">
           <div style="min-width:0;">
-            <div style="font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dfcBadgeHtml(card)}${cardDisplayName(card)}</div>
+            <div style="font-weight:700; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
             <div style="font-size:11px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${card.type_line || ''} · ×${card.count || 1}</div>
           </div>
           <label class="row" style="gap:4px; cursor:pointer; font-size:12px; flex-shrink:0;">
@@ -2311,7 +2438,7 @@ function renderLists() {
       boardLargeIndex = (boardLargeIndex + 1) % filtered.length;
       renderLists();
     });
-    stage.querySelector('.cb-large-thumb').addEventListener('click', () => openDetail(card.id));
+    stage.querySelector('.cb-large-thumb').addEventListener('click', () => handleBoardCardClick(card));
     stage.querySelector('.cb-large-edit').addEventListener('click', () => openDetail(card.id));
     stage.querySelector('.cb-ready-cb').addEventListener('change', (e) => toggleReady(card.id, e.target.checked));
     stage.querySelector('.cb-large-del').addEventListener('click', () => removeCardFromBoard(card.id));
@@ -2321,11 +2448,11 @@ function renderLists() {
       const isReady = readySet.has(card.id);
       const item = document.createElement('div');
       item.className = 'cb-grid-item';
-      const thumbSrc = toSameOriginUrl(card.custom_art_data || card.art_crop_url || '');
+      const thumbSrc = boardThumbSrc(card);
       item.innerHTML = `
         <button type="button" class="cb-grid-del-btn" title="Remove card from board" aria-label="Remove card">✕</button>
         <img class="cb-grid-thumb" src="${thumbSrc}" alt="${card.name || ''}">
-        <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${dfcBadgeHtml(card)}${cardDisplayName(card)}</div>
+        <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
         <div class="row-between" style="font-size:11px; color:var(--text-muted);">
           <span>×${card.count || 1}</span>
           <label class="row" style="gap:4px; cursor:pointer;" data-stop="1">
@@ -2343,7 +2470,7 @@ function renderLists() {
         toggleReady(card.id, e.target.checked);
       });
       item.querySelector('[data-stop="1"]').addEventListener('click', (e) => e.stopPropagation());
-      item.addEventListener('click', () => openDetail(card.id));
+      item.addEventListener('click', () => handleBoardCardClick(card));
       loadedGrid.appendChild(item);
     });
   }
@@ -2908,8 +3035,6 @@ function populateDetailControls(card) {
   document.getElementById('cb-color-adv-type').value = card.layout?.adventure_type_line?.color || '#ffffff';
   document.getElementById('cb-color-adv-oracle').value = card.layout?.adventure_oracle_box?.color || '#111111';
 
-  const popEl = document.getElementById('cb-art-over-top');
-  if (popEl) popEl.checked = Boolean(card.art_over_top);
   const hideTxtEl = document.getElementById('cb-hide-card-text');
   if (hideTxtEl) hideTxtEl.checked = Boolean(card.hide_card_text);
   const br = card.brightness ?? 1.0;
@@ -3119,16 +3244,6 @@ function bindDetailEvents() {
   document.getElementById('cb-delete-card-btn')?.addEventListener('click', () => {
     if (!activeCardId) return;
     removeCardFromBoard(activeCardId);
-  });
-
-  document.getElementById('cb-art-over-top')?.addEventListener('change', (e) => {
-    const card = getActiveCard();
-    if (!card) return;
-    pushUndoState(card);
-    applyPopOutOrder(card, e.target.checked);
-    layerManager?.render(card);
-    renderCardCanvas(card);
-    persistState(true);
   });
 
   document.getElementById('cb-hide-card-text')?.addEventListener('change', (e) => {
@@ -3358,6 +3473,7 @@ function bindDetailEvents() {
   syncField('cb-art-scale', (c, v) => {
     const L = ensureCardLayout(c);
     L.art.scale = parseFloat(v) || 1.0;
+    L.art.stretch = false;
     const sv = document.getElementById('cb-art-scale-val');
     if (sv) sv.textContent = Number(L.art.scale).toFixed(2);
   });
@@ -3399,13 +3515,13 @@ function bindDetailEvents() {
     persistState(true);
   });
 
-  document.getElementById('cb-crop-art-btn').addEventListener('click', () => {
+  artworkActions.crop = () => {
     const card = getActiveCard();
     if (!card) return;
-    const src = card.custom_art_data || card.art_crop_url;
+    const src = toSameOriginUrl(card.art_source_url || card.custom_art_data || card.art_crop_url);
     if (!src) return showToast('This card has no artwork loaded.');
     cropModal.open(src, card.crop_mask || 'classic_box');
-  });
+  };
 
   document.getElementById('cb-save-single-btn').addEventListener('click', async () => {
     const card = getActiveCard();
@@ -3430,6 +3546,9 @@ function bindDetailEvents() {
     if (!card) return;
     pushUndoState(card);
     const face = currentProjectFace();
+    card.custom_art_data = null;
+    card.art_crop_url = card.art_source_url || card.scryfall_art_url || face?.art_layer?.url || card.art_crop_url;
+    card.art_source_url = null;
     if (face && face._original_ui_state) {
       resetCardToOriginalFace(card, face);
     } else {
@@ -3438,10 +3557,6 @@ function bindDetailEvents() {
       card.layer_opacities = {};
       card.layer_colors = {};
       card.hidden_layers = { border: true };
-      if (card.scryfall_art_url) {
-        card.custom_art_data = null;
-        card.art_crop_url = card.scryfall_art_url;
-      }
     }
     card.brightness = 1.0;
     card.bg_color = '';
@@ -4206,6 +4321,7 @@ function bindDetailEvents() {
       scheduleRender(card);
       return;
     } else if (dragState.mode === 'pan-art') {
+      L.art.stretch = false;
       L.art.offset_x = (init.art.offset_x || 0) + dx;
       L.art.offset_y = (init.art.offset_y || 0) + dy;
     } else if (dragState.mode === 'move') {
@@ -4265,46 +4381,10 @@ function bindDetailEvents() {
         if (h.includes('w')) { const pw = initArt.w - dx; if (pw >= 60) { nw = pw; nx = initArt.x + dx; } }
         if (h.includes('n')) { const ph = initArt.h - dy; if (ph >= 40) { nh = ph; ny = initArt.y + dy; } }
 
-        const artSrc = toSameOriginUrl(card.custom_art_data || card.art_crop_url || '');
-        const artImg = imgCache.get(artSrc);
-        if (artImg && (artImg.naturalWidth || artImg.width) > 0) {
-          const imgW = artImg.naturalWidth || artImg.width;
-          const imgH = artImg.naturalHeight || artImg.height;
-          const initBase = Math.max(initArt.w / imgW, initArt.h / imgH) * (initArt.scale || 1.0);
-          const initDrawW = imgW * initBase;
-          const initDrawH = imgH * initBase;
-          const initImgX = initArt.x + (initArt.w - initDrawW) / 2 + (initArt.offset_x || 0);
-          const initImgY = initArt.y + (initArt.h - initDrawH) / 2 + (initArt.offset_y || 0);
-          const initRight = initImgX + initDrawW;
-          const initBottom = initImgY + initDrawH;
-
-          // Keep image stationary when extending within its bounds; only zoom if box passes image edges.
-          let kZoom = 1.0;
-          if (nx + nw > initRight) kZoom = Math.max(kZoom, (nx + nw - initImgX) / initDrawW);
-          if (nx < initImgX) kZoom = Math.max(kZoom, (initRight - nx) / initDrawW);
-          if (ny + nh > initBottom) kZoom = Math.max(kZoom, (ny + nh - initImgY) / initDrawH);
-          if (ny < initImgY) kZoom = Math.max(kZoom, (initBottom - ny) / initDrawH);
-          kZoom = Math.max(kZoom, nw / initDrawW, nh / initDrawH);
-
-          const newDrawW = initDrawW * kZoom;
-          const newDrawH = initDrawH * kZoom;
-
-          let targetImgX = (h.includes('w') && nx < initImgX) ? (initRight - newDrawW) : initImgX;
-          if (targetImgX > nx) targetImgX = nx;
-          if (targetImgX + newDrawW < nx + nw) targetImgX = nx + nw - newDrawW;
-
-          let targetImgY = (h.includes('n') && ny < initImgY) ? (initBottom - newDrawH) : initImgY;
-          if (targetImgY > ny) targetImgY = ny;
-          if (targetImgY + newDrawH < ny + nh) targetImgY = ny + nh - newDrawH;
-
-          const newBase1 = Math.max(nw / imgW, nh / imgH);
-          L.art.x = nx; L.art.y = ny; L.art.w = nw; L.art.h = nh;
-          L.art.scale = Math.max(0.1, Math.min(8.0, newDrawW / (imgW * newBase1)));
-          L.art.offset_x = targetImgX - (nx + (nw - newDrawW) / 2);
-          L.art.offset_y = targetImgY - (ny + (nh - newDrawH) / 2);
-        } else {
-          L.art.x = nx; L.art.y = ny; L.art.w = nw; L.art.h = nh;
-        }
+        const sn = snapResizeEdgesToCenter({ x: nx, y: ny, w: nw, h: nh }, h, allowSnap);
+        activeCenterGuides = { x: sn.snapX, y: sn.snapY, xLabel: sn.xLabel, yLabel: sn.yLabel };
+        L.art.x = sn.x; L.art.y = sn.y; L.art.w = sn.w; L.art.h = sn.h;
+        L.art.stretch = true;
       } else if (k === 'oracle_box' || k === 'adventure_oracle_box') {
         let nx = init[k].x, ny = init[k].y, nw = init[k].w, nh = init[k].h;
         if (h.includes('e')) nw = Math.max(60, init[k].w + dx);
@@ -4467,6 +4547,29 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
   }
 }
 
+async function exportBacks(cards, dpi) {
+  const rootDir = getActiveRootDir();
+  if (!rootDir) return 0;
+  const entries = [];
+  for (const c of cards) {
+    const src = cardBackSource(c);
+    if (src.kind === 'transform') continue;
+    entries.push({ name: c.name || c.id, source: src.url });
+  }
+  if (!entries.length) return 0;
+  const resp = await fetch('/api/card-builder/export-backs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ root_dir: rootDir, entries, export_dpi: dpi }),
+  });
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    throw new Error(data.detail || 'Error exporting backs');
+  }
+  const data = await resp.json();
+  return data.exported_count || 0;
+}
+
 function bindChangeArtModal() {
   const modal = document.getElementById('cb-change-art-modal');
   const closeBtn = document.getElementById('cb-ca-close');
@@ -4514,7 +4617,7 @@ function bindChangeArtModal() {
     link.href = `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(fullQ)}`;
   }
 
-  document.getElementById('cb-change-art-btn').addEventListener('click', () => {
+  artworkActions.change = () => {
     const card = getActiveCard();
     if (!card) return;
     const defaultQ = (card.official_name || card.original_name || card.name || '').trim();
@@ -4527,7 +4630,7 @@ function bindChangeArtModal() {
     updatePinterestLink(defaultQ);
     modal.classList.add('open');
     searchLocalJsonArt();
-  });
+  };
 
   ['cb-ca-json-q', 'cb-ca-sf-q', 'cb-ca-mpc-q', 'cb-ca-wm-q'].forEach((id) => {
     document.getElementById(id)?.addEventListener('input', (e) => updatePinterestLink(e.target.value));
@@ -5106,7 +5209,7 @@ function openArtMenu() {
   searchBtn.addEventListener('click', () => {
     pendingProjectArt = true;
     menu.remove();
-    document.getElementById('cb-change-art-btn')?.click();
+    artworkActions.change();
   });
   const upscaleBtn = document.createElement('button');
   upscaleBtn.type = 'button';
@@ -5253,8 +5356,6 @@ function bindProjectPanels() {
     (changedCard) => {
       const card = changedCard || getActiveCard();
       if (card) {
-        const popEl = document.getElementById('cb-art-over-top');
-        if (popEl) popEl.checked = Boolean(card.art_over_top);
         renderCardCanvas(card);
         persistState(true);
       }
@@ -5301,6 +5402,17 @@ function bindProjectPanels() {
     renderCardCanvas(active);
   };
 
+  layerManager.onArtworkAction = (action) => artworkActions[action]?.();
+  layerManager.onArtPopOut = (checked) => {
+    const card = getActiveCard();
+    if (!card) return;
+    pushUndoState(card);
+    applyPopOutOrder(card, Boolean(checked));
+    layerManager.render(card);
+    renderCardCanvas(card);
+    persistState(true);
+  };
+
   const eraserModal = new LayerEraserModal(document.getElementById('cb-eraser-modal'), (layerKey, maskDataUrl) => {
     const card = getActiveCard();
     if (!card || !layerKey) return;
@@ -5330,11 +5442,18 @@ function bindProjectPanels() {
     });
   };
 
-  cropModal = new CropMaskModal(document.getElementById('cb-crop-modal'), (dataUrl, maskType) => {
+  cropModal = new CropMaskModal(document.getElementById('cb-crop-modal'), async (dataUrl, maskType) => {
     const card = getActiveCard();
     if (!card) return;
     pushUndoState(card);
-    card.custom_art_data = dataUrl;
+    card.art_source_url = card.art_source_url || card.custom_art_data || card.art_crop_url || '';
+    const relPath = await uploadCroppedArt(dataUrl);
+    if (relPath) {
+      card.custom_art_data = '';
+      card.art_crop_url = relPath;
+    } else {
+      card.custom_art_data = dataUrl;
+    }
     card.crop_mask = maskType;
     if (maskType === 'borderless_bottom_curve') {
       const L = ensureCardLayout(card);
@@ -5354,6 +5473,7 @@ function bindProjectPanels() {
   bindProjectPanels();
 
   quickEditor = new QuickEditor({
+    getState: () => workspaceState,
     getCards,
     getReadyIds,
     toggleReady,
@@ -5375,7 +5495,7 @@ function bindProjectPanels() {
     openFullArtModalForCard: (card) => {
       activeCardId = card.id;
       quickEditArtCallback = (url, artist) => quickEditor.notifyExternalArtSelected(url, artist);
-      document.getElementById('cb-change-art-btn')?.click();
+      artworkActions.change();
     },
   });
   quickEditor.init();
@@ -5700,6 +5820,23 @@ function bindProjectPanels() {
     });
   });
 
+  document.getElementById('cb-face-toggle')?.addEventListener('change', (e) => {
+    boardFaceMode = e.target.value === 'back' ? 'back' : 'front';
+    renderLists();
+  });
+  const defaultBackBtn = document.getElementById('cb-default-back-btn');
+  const defaultBackInput = document.getElementById('cb-default-back-input');
+  defaultBackBtn?.addEventListener('click', () => defaultBackInput?.click());
+  defaultBackInput?.addEventListener('change', async () => {
+    const file = defaultBackInput.files?.[0];
+    if (!file) return;
+    ensureCardBuilderState().default_back = await uploadArtFile(file);
+    defaultBackInput.value = '';
+    await persistState(false);
+    renderLists();
+    showToast('Default back updated');
+  });
+
   window.addEventListener('keydown', (e) => {
     if (boardViewMode !== 'large' || detailView.style.display !== 'none') return;
     const tag = (e.target?.tagName || '').toLowerCase();
@@ -5841,9 +5978,17 @@ function bindProjectPanels() {
     const readySet = getReadyIds();
     const readyCards = getCards().filter((c) => readySet.has(c.id));
     if (!readyCards.length) return showToast('No hay cartas en Ready to Export.');
-    const face = document.getElementById('cb-export-face').value;
+    const face = 'fronts';
     const format = document.getElementById('cb-export-format').value;
     const dpi = parseInt(document.getElementById('cb-export-dpi').value, 10);
     await exportCardsBatch(readyCards, face, format, dpi);
+    if (format === 'pdf') {
+      try {
+        const backCount = await exportBacks(readyCards, dpi);
+        if (backCount > 0) showToast(` + ${backCount} back(s) to cards/backs`);
+      } catch (err) {
+        showToast(`Backs no exportados: ${err.message || err}`);
+      }
+    }
   });
 })();

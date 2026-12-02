@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <title>Deck Generator - DeckGen Studio</title>
-  <link rel="stylesheet" href="/static/css/main.css?v=32">
-  <script type="module" src="/static/js/deck_generator.js?v=30"></script>
+  <link rel="stylesheet" href="/static/css/main.css?v=34">
+  <script type="module" src="/static/js/deck_generator.js?v=34"></script>
 </head>
 <body>
   $navbar
@@ -16,15 +16,12 @@
         <div class="ribbon-controls">
           <button type="button" id="dg-pick-source-btn" class="btn"><i data-ico="folder"></i> Fronts Folder</button>
           <span id="dg-source-label" style="font-size:11px; color:var(--text-muted); max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">cards/fronts</span>
-          <button type="button" id="dg-pick-back-btn" class="btn">🃏 Set Back (PDF/PNG)</button>
-          <input type="file" id="dg-back-file-input" accept=".pdf,.png,.jpg,.jpeg,.webp" hidden>
-          <span id="dg-back-label" style="font-size:11px; color:var(--text-muted); max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">None</span>
           <label class="row" style="font-size:12px; cursor:pointer;" title="Double-faced cards: print the second face on the back of the first instead of as its own front card">
             <input type="checkbox" id="dg-dfc-backs">
             <span>DFC back faces as backs</span>
           </label>
         </div>
-        <div class="ribbon-group-title">Fronts &amp; Single Back</div>
+        <div class="ribbon-group-title">Fronts &amp; Backs</div>
       </div>
 
       <div class="ribbon-group">
@@ -52,6 +49,7 @@
             <input type="number" id="dg-back-offset-y" class="input" value="0" min="-10" max="10" step="0.1" style="width:56px;">
           </label>
           <button type="button" id="dg-verify-align-btn" class="btn btn-sm" title="Verifica Front − Flip(Back) = 0 absoluto para comprobar alineación exacta de los backs">✓ Check Align</button>
+          <button type="button" id="dg-calibrate-btn" class="btn btn-sm" title="Descarga una hoja de calibración (front + back) para medir el offset real de la impresora">🧪 Calibration Page</button>
         </div>
         <div class="ribbon-group-title">Paper</div>
       </div>
@@ -73,10 +71,11 @@
       <div class="ribbon-group">
         <div class="ribbon-controls">
           <select id="dg-view-mode" class="select" style="width:155px;">
-            <option value="both" selected>Both (Front &amp; Back)</option>
-            <option value="fronts">Only Fronts</option>
+            <option value="both">Both (Front &amp; Back)</option>
+            <option value="fronts" selected>Only Fronts</option>
             <option value="backs">Only Backs</option>
           </select>
+          <button type="button" id="dg-show-backs-btn" class="btn" title="Show/hide the back sheets grid">👁 Backs</button>
           <label class="row" style="font-size:12px; cursor:pointer;">
             <input type="checkbox" id="dg-duplex-flip" checked>
             <span>Duplex Mirror</span>
@@ -211,33 +210,5 @@
     </div>
   </div>
 
-  <!-- Front Card Custom Back Pop-Up (Flip / DFC Cards) -->
-  <div id="dg-front-card-modal" class="modal-overlay">
-    <div class="modal-content" style="width: 720px; max-width: 95vw;">
-      <div class="modal-header">
-        <span id="dg-fc-title">Card Options</span>
-        <button type="button" class="modal-close" id="dg-fc-close">&times;</button>
-      </div>
-      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
-        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-          <div style="padding:6px 10px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2); font-size:12px;">
-            Current Back: <strong id="dg-fc-back-status">Generic Back</strong>
-          </div>
-          <div class="row" style="gap:6px; flex-wrap:wrap;">
-            <input type="file" id="dg-fc-back-input" accept=".pdf,.png,.jpg,.jpeg,.webp" hidden>
-            <button type="button" id="dg-fc-reset-back-btn" class="btn btn-sm">Use Generic Back</button>
-            <button type="button" id="dg-fc-upload-back-btn" class="btn btn-primary btn-sm"><i data-ico="upload"></i> Upload from Computer (PDF/PNG)</button>
-          </div>
-        </div>
-        <div>
-          <div class="row-between" style="margin-bottom:6px;">
-            <span style="font-size:12px; font-weight:600;">Project Cards (click a card to set as Custom Back)</span>
-            <input type="text" id="dg-fc-filter" class="input" placeholder="Filter project cards..." style="width:210px;">
-          </div>
-          <div id="dg-fc-project-grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); max-height:48vh;"></div>
-        </div>
-      </div>
-    </div>
-  </div>
 </body>
 </html>

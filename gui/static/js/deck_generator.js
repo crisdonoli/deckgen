@@ -32,14 +32,13 @@ function ensureDgConfig() {
         thickness: 0.5,
         mark_len: 3.0,
         duplex_flip: true,
-        view_mode: 'both',
+        view_mode: 'fronts',
         card_scales: {},
       },
     };
   }
   workspaceState.deck_generator = workspaceState.deck_generator || {};
   workspaceState.deck_generator.card_scales = workspaceState.deck_generator.card_scales || {};
-  workspaceState.deck_generator.custom_backs = workspaceState.deck_generator.custom_backs || {};
   workspaceState.deck_generator.back_offsets = workspaceState.deck_generator.back_offsets || {};
   return workspaceState.deck_generator;
 }
@@ -91,15 +90,14 @@ function applyConfigToControls(cfg) {
   document.getElementById('dg-cut-color').value = cfg.color || '#ff0000';
   document.getElementById('dg-thickness').value = cfg.thickness ?? 0.5;
   document.getElementById('dg-mark-len').value = cfg.mark_len ?? 3.0;
-  document.getElementById('dg-view-mode').value = cfg.view_mode || 'both';
+  document.getElementById('dg-view-mode').value = cfg.view_mode || 'fronts';
   document.getElementById('dg-duplex-flip').checked = cfg.duplex_flip !== false;
   document.getElementById('dg-dfc-backs').checked = Boolean(cfg.dfc_backs);
   showBackOffsetControls(cfg);
-  document.getElementById('dg-back-label').textContent = cfg.generic_back ? cfg.generic_back.split('/').pop() : 'None';
   document.getElementById('dg-source-label').textContent = cfg.source_folder
-    ? cfg.source_folder.split('/').pop()
+    ? cfg.source_folder.split(/[\/\\]/).pop()
     : 'cards/fronts';
-  applyViewMode(cfg.view_mode || 'both');
+  applyViewMode(cfg.view_mode || 'fronts');
 }
 
 function applyViewMode(mode) {
@@ -111,7 +109,6 @@ function applyViewMode(mode) {
   grid.classList.toggle('single-pane', mode !== 'both');
 }
 
-let _activeFrontSlot = null;
 function renderSlotHitboxes(containerEl, slots, face = 'fronts') {
   containerEl.innerHTML = '';
   const cfg = ensureDgConfig();
@@ -154,7 +151,6 @@ function renderSlotHitboxes(containerEl, slots, face = 'fronts') {
       slider.value = curScale;
       document.getElementById('dg-slot-scale-val').textContent = `${Number(curScale).toFixed(2)}×`;
       renderSlotHitboxes(containerEl, slots, face);
-      if (face === 'fronts') openFrontCardModal(slot);
     });
     containerEl.appendChild(box);
   });
@@ -182,12 +178,19 @@ async function fetchFacePreview(face, page) {
       bleed_mm: cfg.bleed_mm || 0,
       page,
       card_scales: cfg.card_scales,
-      generic_back: cfg.generic_back || null,
-      custom_backs: cfg.custom_backs || {},
       dfc_backs: Boolean(cfg.dfc_backs),
     }),
   });
-  if (!resp.ok) return null;
+  if (!resp.ok) {
+    let msg = `Error rendering ${face} preview (${resp.status})`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) msg = err.detail;
+    } catch {}
+    console.error('[DeckGen preview]', msg);
+    showToast(msg, 5000);
+    return null;
+  }
   return resp.json();
 }
 
@@ -273,11 +276,23 @@ async function persist() {
     refreshPreviews();
   });
 
+  document.getElementById('dg-show-backs-btn').addEventListener('click', () => {
+    const sel = document.getElementById('dg-view-mode');
+    sel.value = sel.value === 'both' ? 'fronts' : 'both';
+    sel.dispatchEvent(new Event('change'));
+  });
+
+  document.getElementById('dg-calibrate-btn')?.addEventListener('click', () => {
+    const cfg = readControlsToConfig();
+    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&landscape=${cfg.landscape ? 'true' : 'false'}&dpi=300`;
+    window.open(url, '_blank');
+  });
+
   document.getElementById('dg-pick-source-btn').addEventListener('click', async () => {
     const dir = await pickFolder(getActiveRootDir());
     if (!dir) return;
     ensureDgConfig().source_folder = dir;
-    document.getElementById('dg-source-label').textContent = dir.split('/').pop();
+    document.getElementById('dg-source-label').textContent = dir.split(/[\/\\]/).pop();
     frontPage = 0;
     backPage = 0;
     persist();
@@ -475,8 +490,6 @@ async function persist() {
       bleed_mm: cfg.bleed_mm || 0,
       export_dpi: exportDpi,
       card_scales: cfg.card_scales,
-      generic_back: cfg.generic_back || null,
-      custom_backs: cfg.custom_backs || {},
       dfc_backs: Boolean(cfg.dfc_backs),
       collision_mode: 'check',
     };
@@ -519,144 +532,3 @@ async function persist() {
     }
   });
 })();
-
-let _cachedProjectCards = [];
-
-function renderProjectCardsBackGrid(filterText = '') {
-  const grid = document.getElementById('dg-fc-project-grid');
-  if (!grid) return;
-  const q = filterText.trim().toLowerCase();
-  const filtered = _cachedProjectCards.filter((it) => !q || it.name.toLowerCase().includes(q) || it.folder.toLowerCase().includes(q));
-  grid.innerHTML = '';
-  if (!filtered.length) {
-    grid.innerHTML = '<p style="color:var(--text-muted); grid-column:1/-1; font-size:12px;">No project cards found.</p>';
-    return;
-  }
-  filtered.forEach((it) => {
-    const el = document.createElement('div');
-    el.className = 'art-result-card';
-    el.innerHTML = `
-      <img src="${it.thumb_url}" loading="lazy" style="aspect-ratio:5/7; object-fit:contain; background:#111;">
-      <div style="font-size:11px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${it.name}">${it.name}</div>
-      <div style="font-size:10px; color:var(--text-muted);">${it.folder}</div>
-    `;
-    el.addEventListener('click', async () => {
-      if (!_activeFrontSlot) return;
-      const cfg = ensureDgConfig();
-      cfg.custom_backs[_activeFrontSlot.name] = it.path;
-      document.getElementById('dg-fc-back-status').textContent = `Custom: ${it.filename}`;
-      document.getElementById('dg-front-card-modal')?.classList.remove('open');
-      await persist();
-      await refreshPreviews();
-      showToast(`Custom back set to ${it.name}`);
-    });
-    grid.appendChild(el);
-  });
-}
-
-async function openFrontCardModal(slot) {
-  _activeFrontSlot = slot;
-  const modal = document.getElementById('dg-front-card-modal');
-  if (!modal || !slot) return;
-  const cfg = ensureDgConfig();
-  document.getElementById('dg-fc-title').textContent = `Front Card: ${slot.name}`;
-  const customPath = (cfg.custom_backs || {})[slot.name];
-  document.getElementById('dg-fc-back-status').textContent = customPath
-    ? `Custom: ${customPath.split('/').pop()}`
-    : (cfg.generic_back ? `Generic: ${cfg.generic_back.split('/').pop()}` : 'None (Blank)');
-  const filterEl = document.getElementById('dg-fc-filter');
-  if (filterEl) filterEl.value = '';
-  const grid = document.getElementById('dg-fc-project-grid');
-  if (grid) grid.innerHTML = '<p style="color:var(--text-muted); font-size:12px;">Loading project cards...</p>';
-  modal.classList.add('open');
-
-  try {
-    const rootDir = getActiveRootDir();
-    const resp = await fetch(`/api/deck/project-cards?root_dir=${encodeURIComponent(rootDir)}&source_folder=${encodeURIComponent(cfg.source_folder || '')}`);
-    const data = await resp.json();
-    _cachedProjectCards = data.cards || [];
-    renderProjectCardsBackGrid('');
-  } catch {
-    if (grid) grid.innerHTML = '<p style="color:var(--danger); font-size:12px;">Error loading project cards.</p>';
-  }
-}
-
-document.getElementById('dg-fc-filter')?.addEventListener('input', (e) => {
-  renderProjectCardsBackGrid(e.target.value);
-});
-
-document.getElementById('dg-fc-close')?.addEventListener('click', () => {
-  document.getElementById('dg-front-card-modal')?.classList.remove('open');
-});
-
-document.getElementById('dg-fc-upload-back-btn')?.addEventListener('click', () => {
-  document.getElementById('dg-fc-back-input')?.click();
-});
-
-document.getElementById('dg-fc-back-input')?.addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file || !_activeFrontSlot) return;
-  const rootDir = getActiveRootDir();
-  if (!rootDir) return showToast('Create or load a project on Home first.');
-  const fd = new FormData();
-  fd.append('file', file);
-  fd.append('root_dir', rootDir);
-  fd.append('card_name', _activeFrontSlot.name);
-  setGlobalLoading(true, 'Uploading & converting custom back...');
-  try {
-    const resp = await fetch('/api/deck/upload-back', { method: 'POST', body: fd });
-    const data = await resp.json();
-    if (!resp.ok) return showToast(data.detail || 'Error uploading custom back');
-    const cfg = ensureDgConfig();
-    cfg.custom_backs[_activeFrontSlot.name] = data.path;
-    document.getElementById('dg-fc-back-status').textContent = `Custom: ${data.filename}`;
-    await persist();
-    await refreshPreviews();
-    showToast(`Custom back updated for ${_activeFrontSlot.name}`);
-  } finally {
-    setGlobalLoading(false);
-  }
-});
-
-document.getElementById('dg-fc-reset-back-btn')?.addEventListener('click', async () => {
-  if (!_activeFrontSlot) return;
-  const cfg = ensureDgConfig();
-  delete cfg.custom_backs[_activeFrontSlot.name];
-  document.getElementById('dg-fc-back-status').textContent = cfg.generic_back
-    ? `Generic: ${cfg.generic_back.split('/').pop()}`
-    : 'None (Blank)';
-  await persist();
-  await refreshPreviews();
-  showToast('Reset to generic back');
-});
-
-document.getElementById('dg-pick-back-btn')?.addEventListener('click', () => {
-  if (!getActiveRootDir()) return showToast('Create or load a project on Home first.');
-  document.getElementById('dg-back-file-input')?.click();
-});
-
-document.getElementById('dg-back-file-input')?.addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  const rootDir = getActiveRootDir();
-  if (!rootDir) return showToast('Create or load a project on Home first.');
-  const fd = new FormData();
-  fd.append('file', file);
-  fd.append('root_dir', rootDir);
-  fd.append('card_name', '');
-  setGlobalLoading(true, 'Uploading & converting back to PDF...');
-  try {
-    const resp = await fetch('/api/deck/upload-back', { method: 'POST', body: fd });
-    const data = await resp.json();
-    if (!resp.ok) return showToast(data.detail || 'Error uploading back');
-    ensureDgConfig().generic_back = data.path;
-    document.getElementById('dg-back-label').textContent = data.filename;
-    await persist();
-    await refreshPreviews();
-    showToast(`Back set: ${data.filename}`);
-  } finally {
-    setGlobalLoading(false);
-  }
-});

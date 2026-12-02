@@ -1,5 +1,5 @@
 import { iconSvg } from './icons.js?v=2';
-import { applyMaskToCanvas, drawArtInto, loadImageElement } from './crop_masks.js?v=3';
+import { applyMaskToCanvas, drawArtInto, loadImageElement } from './crop_masks.js?v=6';
 import { createRecordingContext } from './canvas_recorder.js?v=1';
 import { getActiveRootDir } from './workspace_client.js?v=2';
 
@@ -1453,8 +1453,6 @@ export class LayerManager {
           return idx >= 0 && artIdx > idx;
         });
         card.art_over_top = isPopped;
-        const popEl = document.getElementById('cb-art-over-top');
-        if (popEl) popEl.checked = isPopped;
         this.render(card);
         this.onChange?.(card);
       };
@@ -1536,7 +1534,19 @@ export class LayerManager {
             </label>`
           : '';
 
+        const artworkHtml = (!isShape && baseKey === 'art')
+          ? `<div class="row" style="gap:4px; flex-wrap:wrap; align-items:center; padding-bottom:4px; border-bottom:1px solid var(--border);">
+              <button type="button" class="btn btn-sm btn-primary" data-act="change-art" style="flex:1; padding:2px 6px; font-size:10.5px;" title="Open the art search / upload modal">${iconSvg('palette', 11)} Change Art</button>
+              <button type="button" class="btn btn-sm" data-act="crop-art" style="flex:1; padding:2px 6px; font-size:10.5px;" title="Crop the artwork to a frame mask">${iconSvg('crop', 11)} Crop Art</button>
+            </div>
+            <label class="row" style="gap:5px; font-size:10.5px; color:var(--text-muted); cursor:pointer;" title="Places Artwork above Frame, Pinlines, Crown, Title Box & Type Box (and behind Ability Textbox & Border).">
+              <input type="checkbox" data-act="art-popout" ${card.art_over_top ? 'checked' : ''}>
+              <span>Art Pop-Out (Over Title &amp; Type)</span>
+            </label>`
+          : '';
+
         ctrlDrawer.innerHTML = `
+          ${artworkHtml}
           <div class="row" style="gap:4px; flex-wrap:wrap; align-items:center;">
             ${actionBtns.join('')}
           </div>
@@ -1552,6 +1562,18 @@ export class LayerManager {
           ${shapeRadiusRow}
         `;
 
+        ctrlDrawer.querySelector('[data-act="change-art"]')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.onArtworkAction?.('change', card);
+        });
+        ctrlDrawer.querySelector('[data-act="crop-art"]')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.onArtworkAction?.('crop', card);
+        });
+        ctrlDrawer.querySelector('[data-act="art-popout"]')?.addEventListener('change', (e) => {
+          e.stopPropagation();
+          this.onArtPopOut?.(e.target.checked, card);
+        });
         ctrlDrawer.querySelector('[data-act="prev"]')?.addEventListener('click', (e) => {
           e.stopPropagation();
           this._stepComponent(card, key, -1);
@@ -2841,6 +2863,20 @@ function recordPlaneswalkerBackdrop(face, width, height) {
   return recorder.ops.some((op) => op.op === 'fill' || op.op === 'fillRect') ? recorder.ops : [];
 }
 
+// Artist label box (750x1050 layout space) mirroring the collector footer drawn by
+// renderProjectFace: line2 baseline 'top' at 1998px of a 2100px-tall canvas, artist text
+// starting after SET • LANG + brush nib columns.
+export function collectorArtistBox(card) {
+  const lay = card?.layout?.artist || {};
+  const fSize = Math.max(22, Math.min(34, Math.round((Number(lay.font_size) || 16) * 2)));
+  return {
+    x: Math.round(Number(lay.x ?? 47) + (fSize * 7.9) / 2),
+    y: 999,
+    w: 260,
+    h: Math.round((fSize * 1.05) / 2) + 2,
+  };
+}
+
 // Art zone (canvas px) and transform ({x, y} offsets from the zone centre, scale, rotation).
 // Returns null when neither the card layout nor the face says where the art goes.
 function computeArtPlacement(face, card, width, height) {
@@ -2866,6 +2902,7 @@ function computeArtPlacement(face, card, width, height) {
     x: layArt ? Number(layArt.offset_x || 0) * sx : baseOx,
     y: layArt ? Number(layArt.offset_y || 0) * sy : baseOy,
     scale: Number(layArt?.scale ?? art?.transform?.scale ?? 1.0) || 1.0,
+    stretch: Boolean(layArt?.stretch),
   };
   return { bounds, transform };
 }

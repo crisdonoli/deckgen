@@ -2,7 +2,7 @@
 // Displays the target component at 100% opacity over a translucent preview of all other layers
 // so you can erase or restore exact regions using Brush, Straight Line, Rectangle, or Ellipse tools.
 
-import { loadImageElement } from './crop_masks.js?v=3';
+import { loadImageElement } from './crop_masks.js?v=6';
 
 export class LayerEraserModal {
   constructor(modalEl, onApply) {

@@ -55,7 +55,7 @@ export class CropMaskModal {
   _bindEvents() {
     this.modal.querySelector('#cb-crop-close-btn')?.addEventListener('click', () => this.close());
     this.modal.querySelector('#cb-crop-cancel-btn')?.addEventListener('click', () => this.close());
-    this.modal.querySelector('#cb-crop-reset-btn')?.addEventListener('click', () => this.resetBox());
+    this.modal.querySelector('#cb-crop-reset-btn')?.addEventListener('click', () => this.reset());
     this.modal.querySelector('#cb-crop-apply-btn')?.addEventListener('click', () => this.apply());
 
     this.maskSelect?.addEventListener('change', () => {
@@ -111,11 +111,15 @@ export class CropMaskModal {
   }
 
   open(imageSrc, initialMask = 'classic_box') {
+    this._originalSrc = imageSrc;
     this.maskType = initialMask || 'classic_box';
     if (this.maskSelect) this.maskSelect.value = this.maskType;
     this.zoom = 1.0;
     if (this.zoomInput) this.zoomInput.value = '1';
+    this._loadImage(imageSrc);
+  }
 
+  _loadImage(imageSrc) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -128,7 +132,21 @@ export class CropMaskModal {
       this.resetBox();
       this.modal.classList.add('open');
     };
+    img.onerror = () => {
+      this.img = null;
+      console.error('Crop Art: no se pudo cargar la imagen', imageSrc);
+    };
     img.src = /^https?:\/\//i.test(imageSrc) ? `/api/art/proxy?url=${encodeURIComponent(imageSrc)}` : imageSrc;
+  }
+
+  reset() {
+    this.zoom = 1.0;
+    if (this.zoomInput) this.zoomInput.value = '1';
+    if (!this._originalSrc) {
+      this.resetBox();
+      return;
+    }
+    this._loadImage(this._originalSrc);
   }
 
   close() {
@@ -269,6 +287,11 @@ export function drawArtInto(targetCtx, artImage, zone, transform = {}, opts = {}
     targetCtx.beginPath();
     targetCtx.rect(zone.x, zone.y, zone.w, zone.h);
     targetCtx.clip();
+  }
+  if (transform.stretch) {
+    targetCtx.drawImage(artImage, zone.x, zone.y, zone.w, zone.h);
+    targetCtx.restore();
+    return;
   }
   if (transform.rotation) {
     targetCtx.translate(zone.x + zone.w / 2 + (transform.x || 0), zone.y + zone.h / 2 + (transform.y || 0));

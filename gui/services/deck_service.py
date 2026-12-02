@@ -11,7 +11,7 @@ from config import CARD_H_MM, CARD_W_MM, DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, PR
 from core.pdf_build import IMAGE_EXTS, build_pdf, convert_images_folder_to_pdfs, image_to_standard_pdf
 from core.pdf_render import render_card_file_to_image
 from core.sheets import back_offset_px, draw_cut_lines_on_canvas, generate_base_sheets, generate_sheets, sheet_geometry
-from services.card_project import build_card_project
+from services.card_project import build_card_project, load_project_file
 from utils.conversions import mm_to_px
 from utils.text import safe_card_filename
 
@@ -122,6 +122,56 @@ def dfc_back_pairs(root_dir: str) -> Dict[str, str]:
     return pairs
 
 
+def card_copy_counts(root_dir: str) -> Dict[str, int]:
+    """{exported file stem: copy count} from state.json card_builder.cards.
+
+    Cards with count > 1 (e.g. x4 in a decklist) export a single PDF per unique card
+    and are repeated N times on the Deck Generator sheets.
+    """
+    state_path = os.path.join(root_dir or "", "state.json")
+    if not os.path.isfile(state_path):
+        return {}
+    try:
+        with open(state_path, "r", encoding="utf-8") as f:
+            cards = (json.load(f).get("card_builder") or {}).get("cards") or []
+    except (OSError, ValueError):
+        return {}
+
+    counts: Dict[str, int] = {}
+    for c in cards:
+        if not isinstance(c, dict):
+            continue
+        try:
+            qty = max(1, int(c.get("count") or 1))
+        except (TypeError, ValueError):
+            qty = 1
+
+        stems = set()
+        pid = str(c.get("project_id") or c.get("id") or "").strip()
+        if pid:
+            proj = load_project_file(pid, root_dir=root_dir)
+            if isinstance(proj, dict) and proj.get("name"):
+                stems.add(safe_card_filename(str(proj["name"])))
+            stems.add(safe_card_filename(pid))
+
+        cname = str(c.get("name") or "").strip()
+        if cname:
+            stems.add(safe_card_filename(cname))
+
+        face_names = c.get("face_names")
+        if isinstance(face_names, list) and len(face_names) >= 2 and not c.get("dfc"):
+            joined = " // ".join(str(fn).strip() for fn in face_names if str(fn or "").strip())
+            if joined:
+                stems.add(safe_card_filename(joined))
+            first = str(face_names[0] or "").strip()
+            if first:
+                stems.add(safe_card_filename(first))
+
+        for stem in stems:
+            counts[stem] = counts.get(stem, 0) + qty
+    return counts
+
+
 def build_deck_sheets(
     source_dir: str,
     face: str = "fronts",
@@ -144,6 +194,7 @@ def build_deck_sheets(
     paired_backs_dir: Optional[str] = None,
     back_offset_mm: Optional[Tuple[float, float]] = None,
     bleed_mm: float = 0.0,
+    card_counts: Optional[Dict[str, int]] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Tuple[List[Image.Image], Dict[str, Any]]:
     if paper not in PAPER_SIZES:
@@ -192,8 +243,19 @@ def build_deck_sheets(
     for f in front_pdfs:
         stem = os.path.splitext(os.path.basename(f))[0]
         found = _paired_back(stem)
-        if found and os.path.abspath(found) != os.path.abspath(f):
+        if found and os.path.normcase(os.path.abspath(found)) != os.path.normcase(os.path.abspath(f)):
             paired_back_for[stem] = found
+
+    if card_counts:
+        expanded_fronts: List[str] = []
+        for f in front_pdfs:
+            stem = os.path.splitext(os.path.basename(f))[0]
+            try:
+                copies = max(1, int(card_counts.get(stem, 1)))
+            except (TypeError, ValueError):
+                copies = 1
+            expanded_fronts.extend([f] * copies)
+        front_pdfs = expanded_fronts
 
     g_back = generic_back_path if (generic_back_path and os.path.isfile(generic_back_path)) else find_generic_back_file(source_dir)
 

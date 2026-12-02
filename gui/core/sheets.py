@@ -158,6 +158,29 @@ def generate_base_sheets(
     return sheets
 
 
+def _draw_duplex_arrow(canvas: Image.Image, paper: str, landscape: bool, dpi: int, card_spacing: float = 0.0) -> None:
+    """Front sheet only: small gray arrow in the bottom margin pointing to the top edge.
+
+    Duplex flip is over the TOP border (ImageOps.mirror of the back sheet), so the printed
+    front is reinserted flipped upwards; the arrow marks that reinsertion direction.
+    Sits outside the card grid so it never covers cards or cut marks.
+    """
+    cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(paper, landscape, dpi, card_spacing)
+    grid_bottom = margin_y + rows * card_px[1] + (rows - 1) * gap_px
+    free_h = paper_px[1] - grid_bottom
+    if free_h < 16:
+        return
+    h = max(8, min(int(free_h * 0.5), mm_to_px(5.0, dpi)))
+    w = max(5, int(h * 0.55))
+    glyph = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(glyph)
+    tint = (0, 0, 0, 64)
+    draw.polygon([((w - 1) / 2, 0), (0, h // 3), (w - 1, h // 3)], fill=tint)
+    draw.rectangle([max(0, (w - 1) // 2 - 1), h // 3, min(w - 1, (w - 1) // 2 + 1), h - 1], fill=tint)
+    cx = (margin_x + paper_px[0] - margin_x) // 2
+    canvas.paste(glyph, (cx - w // 2, grid_bottom + (free_h - h) // 2), glyph)
+
+
 def draw_cut_lines_on_canvas(
     canvas: Image.Image,
     paper: str,
@@ -172,6 +195,8 @@ def draw_cut_lines_on_canvas(
     duplex_flip: bool = True,
     back_offset_mm: Optional[Tuple[float, float]] = None,
 ) -> Image.Image:
+    if not is_back:
+        _draw_duplex_arrow(canvas, paper, landscape, dpi, card_spacing)
     if cut == "none":
         return canvas
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(

@@ -13,12 +13,12 @@ import httpx
 from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from config import DATA_DIR, FRAMES_DIR, SHARED_DIR
+from config import ASSETS_DIR, DATA_DIR, FRAMES_DIR, SHARED_DIR
 from core.asset_catalog import build_folder_frame_catalog, scan_frames_from_folders, scan_shared_folder
 from core.asset_paths import frame_file_path, frame_url, shared_file_path, shared_url
 from core.card_layouts import load_frame_layouts
 from core.card_renderer import clamp_export_dpi, render_recipe, save_recipe_png
-from core.pdf_build import card_image_to_pdf
+from core.pdf_build import card_image_to_pdf, image_to_standard_pdf
 from core.frame_masks import build_frame_masks_catalog
 from core.frame_resolver import build_recipe
 from core.workspace import ensure_workspace_subdirs
@@ -768,11 +768,11 @@ async def api_cb_upload_art(file: UploadFile = File(...), root_dir: str = Form(.
     if not ext:
         raise HTTPException(status_code=400, detail="Unsupported image type.")
     name = safe_card_filename(os.path.splitext(os.path.basename(file.filename or "art"))[0]) + ext
-    art_dir = os.path.join(root_dir, "art")
+    art_dir = os.path.join(root_dir, ".art-modified")
     os.makedirs(art_dir, exist_ok=True)
     with open(os.path.join(art_dir, name), "wb") as handle:
         handle.write(data)
-    return {"rel_path": f"art/{name}"}
+    return {"rel_path": f".art-modified/{name}"}
 
 
 @router.get("/art-file")
@@ -1001,6 +1001,52 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
         "files": files,
         "back_files": backs,
     }
+
+
+def _resolve_back_source(source, root_dir):
+    """Map a card back reference to local bytes/path or an http(s) URL the caller can fetch."""
+    raw = str(source or "").strip()
+    if raw.startswith("/assets/"):
+        path = os.path.join(ASSETS_DIR, urllib.parse.unquote(raw[len("/assets/"):]).lstrip("/"))
+        return path if os.path.isfile(path) else None
+    return _resolve_art_ref(raw, root_dir)
+
+
+@router.post("/export-backs")
+async def api_cb_export_backs(payload: Dict[str, Any] = Body(...)):
+    """Write one standard 63.5x88.9mm PDF per card back into cards/backs/<name>.pdf.
+
+    The Deck Generator pairs each back with the same-named front (cards/fronts/<name>.pdf).
+    Transform cards are skipped client-side: their second face already goes to cards/backs
+    through export-batch, which this endpoint does not touch.
+    """
+    root_dir = (payload.get("root_dir") or "").strip()
+    entries = payload.get("entries") or []
+    if not root_dir or not os.path.isdir(root_dir):
+        raise HTTPException(status_code=400, detail="Invalid active project.")
+    dpi = clamp_export_dpi(payload.get("export_dpi") or payload.get("dpi") or 1200)
+    backs_dir = ensure_workspace_subdirs(root_dir)["backs"]
+    os.makedirs(backs_dir, exist_ok=True)
+
+    files = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_name = str(entry.get("name") or "").strip()
+        if not raw_name:
+            continue
+        name = safe_card_filename(raw_name)
+        if not name:
+            continue
+        resolved = _resolve_back_source(entry.get("source"), root_dir)
+        if not resolved:
+            continue
+        if isinstance(resolved, str) and urllib.parse.urlsplit(resolved).scheme in ("http", "https"):
+            resolved = httpx.get(resolved, timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}).content
+        dest = os.path.join(backs_dir, f"{name}.pdf")
+        image_to_standard_pdf(resolved, dest, dpi=dpi)
+        files.append(dest)
+    return {"status": "ok", "exported_count": len(files), "files": files}
 
 
 @router.post("/export")
