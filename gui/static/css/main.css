@@ -326,7 +326,34 @@ details.dg-accordion:not([open]) > summary::after { transform: rotate(-90deg); }
   opacity: 0.78;
   transition: opacity 0.12s, background 0.12s, border-color 0.12s;
 }
-.cb-grid-item:hover .cb-grid-del-btn { opacity: 1; }
+.cb-grid-item:hover .cb-grid-del-btn,
+.cb-grid-item:hover .cb-grid-dup-btn { opacity: 1; }
+.cb-grid-dup-btn {
+  position: absolute;
+  top: 12px;
+  right: 38px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.78);
+  color: #e2e8f0;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, border-color 0.12s;
+}
+.cb-grid-dup-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
 .cb-grid-del-btn:hover {
   background: #dc2626;
   border-color: #ef4444;

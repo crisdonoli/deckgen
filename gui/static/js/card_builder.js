@@ -2386,6 +2386,7 @@ function renderLists() {
           <input type="checkbox" class="cb-ready-cb" ${isReady ? 'checked' : ''}>
           <span>Ready</span>
         </label>
+        <button type="button" class="btn btn-sm cb-list-dup" title="Duplicate card (independent copy)" style="padding:2px 6px;">⧉</button>
         <button type="button" class="btn btn-sm cb-list-del" title="Remove card from board" style="padding:2px 6px;">✕</button>
       `;
       row.querySelector('.cb-ready-cb').addEventListener('change', (e) => {
@@ -2393,6 +2394,10 @@ function renderLists() {
         toggleReady(card.id, e.target.checked);
       });
       row.querySelector('[data-stop="1"]').addEventListener('click', (e) => e.stopPropagation());
+      row.querySelector('.cb-list-dup').addEventListener('click', (e) => {
+        e.stopPropagation();
+        duplicateCardOnBoard(card.id);
+      });
       row.querySelector('.cb-list-del').addEventListener('click', (e) => {
         e.stopPropagation();
         removeCardFromBoard(card.id);
@@ -2426,6 +2431,7 @@ function renderLists() {
           <span style="font-size:11px; color:var(--text-muted);">${boardLargeIndex + 1} / ${filtered.length}</span>
           <div class="row" style="gap:6px;">
             <button type="button" class="btn btn-sm btn-primary cb-large-edit">✎ Edit Card</button>
+            <button type="button" class="btn btn-sm cb-large-dup" title="Duplicate card (independent copy)">⧉</button>
             <button type="button" class="btn btn-sm cb-large-del" title="Remove card from board">🗑</button>
           </div>
         </div>
@@ -2443,6 +2449,7 @@ function renderLists() {
     stage.querySelector('.cb-large-thumb').addEventListener('click', () => handleBoardCardClick(card));
     stage.querySelector('.cb-large-edit').addEventListener('click', () => openDetail(card.id));
     stage.querySelector('.cb-ready-cb').addEventListener('change', (e) => toggleReady(card.id, e.target.checked));
+    stage.querySelector('.cb-large-dup').addEventListener('click', () => duplicateCardOnBoard(card.id));
     stage.querySelector('.cb-large-del').addEventListener('click', () => removeCardFromBoard(card.id));
     loadedGrid.appendChild(stage);
   } else {
@@ -2452,6 +2459,7 @@ function renderLists() {
       item.className = 'cb-grid-item';
       const thumbSrc = boardThumbSrc(card);
       item.innerHTML = `
+        <button type="button" class="cb-grid-dup-btn" title="Duplicate card (independent copy)" aria-label="Duplicate card">⧉</button>
         <button type="button" class="cb-grid-del-btn" title="Remove card from board" aria-label="Remove card">✕</button>
         <img class="cb-grid-thumb" src="${thumbSrc}" alt="${card.name || ''}">
         <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
@@ -2463,6 +2471,10 @@ function renderLists() {
           </label>
         </div>
       `;
+      item.querySelector('.cb-grid-dup-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        duplicateCardOnBoard(card.id);
+      });
       item.querySelector('.cb-grid-del-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         removeCardFromBoard(card.id);
@@ -2717,6 +2729,115 @@ function removeCardFromBoard(cardId) {
   renderLists();
   persistState(true);
   showToast(`Removed "${target.name || 'card'}" from board.`);
+}
+
+async function duplicateCardOnBoard(cardId) {
+  const cb = ensureCardBuilderState();
+  const idx = (cb.cards || []).findIndex((c) => c.id === cardId);
+  if (idx < 0) return;
+  const src = cb.cards[idx];
+  const baseName = (src.name || 'Card').replace(/\s+\(Copy(?:\s+\d+)?\)$/i, '').trim() || 'Card';
+  const existingNames = new Set((cb.cards || []).map((c) => String(c.name || '').trim().toLowerCase()));
+  let copyName = `${baseName} (Copy)`;
+  let n = 2;
+  while (existingNames.has(copyName.toLowerCase())) {
+    copyName = `${baseName} (Copy ${n})`;
+    n += 1;
+  }
+
+  let newProjectId = null;
+  if (src.project_id) {
+    try {
+      const resp = await fetch('/api/card-builder/duplicate-project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: src.project_id,
+          root_dir: getActiveRootDir(),
+          new_name: copyName,
+        }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        newProjectId = data.project?.project_id || null;
+      }
+    } catch {}
+  }
+
+  const clone = JSON.parse(JSON.stringify(src));
+  const fallbackId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID().replace(/-/g, '')
+    : `card_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  clone.id = newProjectId || fallbackId;
+  clone.project_id = newProjectId || clone.id;
+  clone.name = copyName;
+  if (Array.isArray(clone.face_names) && clone.face_names.length) {
+    clone.face_names[0] = copyName;
+  }
+  if (clone.faces_ui && clone.faces_ui['0']) {
+    clone.faces_ui['0'].name = copyName;
+  }
+
+  cb.cards.splice(idx + 1, 0, clone);
+  renderLists();
+  persistState(true);
+  showToast(`Duplicated "${src.name || 'card'}" as "${copyName}".`);
+}
+
+async function createBlankCard() {
+  const cb = ensureCardBuilderState();
+  setGlobalLoading(true, 'Creating blank card...');
+  try {
+    const existingNames = new Set((cb.cards || []).map((c) => String(c.name || '').trim().toLowerCase()));
+    let cardName = 'New Card';
+    let n = 2;
+    while (existingNames.has(cardName.toLowerCase())) {
+      cardName = `New Card ${n}`;
+      n += 1;
+    }
+
+    const resp = await fetch('/api/card-builder/create-blank', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root_dir: getActiveRootDir(), name: cardName }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error(err.detail || `Error creating blank card (${resp.status})`);
+    }
+    const { project } = await resp.json();
+    const pid = project.project_id;
+    const card = {
+      id: pid,
+      project_id: pid,
+      name: '',
+      official_name: '',
+      original_name: '',
+      mana_cost: '',
+      type_line: '',
+      oracle_text: '',
+      flavor_text: '',
+      power: '',
+      toughness: '',
+      artist: '',
+      set: '',
+      rarity: 'common',
+      count: 1,
+      art_crop_url: '',
+      custom_art_data: '',
+      hide_card_text: false,
+      hidden_layers: { border: true, pt_box: true },
+    };
+    cb.cards.unshift(card);
+    renderLists();
+    persistState(true);
+    await openDetail(card.id);
+    showToast('Blank card created (default regular template).');
+  } catch (err) {
+    showToast(err.message || 'Error creating blank card');
+  } finally {
+    setGlobalLoading(false);
+  }
 }
 
 function showFrameHoverPreview(item, anchorRect) {
@@ -5278,6 +5399,9 @@ function bindProjectPanels() {
     if (errorEl) errorEl.style.display = 'none';
     syncProjectFaceSelect();
     document.getElementById('cb-sf-import-modal')?.classList.add('open');
+  });
+  document.getElementById('cb-new-blank-btn')?.addEventListener('click', () => {
+    createBlankCard();
   });
   document.getElementById('cb-sf-close')?.addEventListener('click', () => {
     document.getElementById('cb-sf-import-modal')?.classList.remove('open');

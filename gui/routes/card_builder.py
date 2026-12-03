@@ -684,6 +684,92 @@ async def api_cb_import_scryfall(payload: Dict[str, Any] = Body(...)):
     return project
 
 
+@router.post("/duplicate-project")
+async def api_cb_duplicate_project(payload: Dict[str, Any] = Body(...)):
+    """Create a completely independent copy of an existing card project with a new project_id."""
+    import copy as _copy
+    import datetime as _dt
+    import uuid as _uuid
+
+    source_id = str(payload.get("project_id") or "").strip()
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    new_name = str(payload.get("new_name") or "").strip()
+    if not source_id:
+        raise HTTPException(status_code=400, detail="project_id requerido.")
+    src = load_project_file(source_id, root_dir=root_dir)
+    if src is None:
+        raise HTTPException(status_code=404, detail="Proyecto origen no encontrado.")
+
+    cloned = _copy.deepcopy(src)
+    cloned["project_id"] = _uuid.uuid4().hex
+    cloned["created_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    if new_name:
+        cloned["name"] = new_name
+        faces = cloned.get("faces") or []
+        if faces and isinstance(faces[0], dict):
+            tl = faces[0].setdefault("text_layers", {})
+            if isinstance(tl.get("title"), dict):
+                tl["title"]["text"] = new_name
+        rec_faces = (cloned.get("recipe") or {}).get("recipes") or []
+        if rec_faces and isinstance(rec_faces[0], dict):
+            rtl = rec_faces[0].setdefault("text_layers", {})
+            if isinstance(rtl.get("title"), dict):
+                rtl["title"]["text"] = new_name
+    save_project_file(cloned, root_dir=root_dir)
+    return {"status": "ok", "project": cloned}
+
+
+@router.post("/create-blank")
+async def api_cb_create_blank(payload: Dict[str, Any] = Body(default={})):
+    """Create a brand-new blank card project with the default regular M15 template and no art/text/cost."""
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    raw_name = str(payload.get("name") or "").strip()
+
+    blank_card = {
+        "name": "",
+        "mana_cost": "",
+        "type_line": "",
+        "oracle_text": "",
+        "flavor_text": "",
+        "artist": "",
+        "set": "",
+        "collector_number": "",
+        "rarity": "common",
+        "layout": "normal",
+        "frame": "2015",
+        "border_color": "black",
+        "colors": [],
+        "color_identity": [],
+        "image_uris": {},
+    }
+    loop = asyncio.get_running_loop()
+    project = await loop.run_in_executor(None, lambda: build_card_project(blank_card))
+    project["name"] = raw_name or "New Card"
+    for face in project.get("faces") or []:
+        if isinstance(face, dict):
+            face["art_layer"] = {**(face.get("art_layer") or {}), "url": "", "source": None, "local_path": None}
+            tl = face.get("text_layers") or {}
+            for k in ("title", "mana_cost", "type_line", "oracle_text", "flavor_text"):
+                if isinstance(tl.get(k), dict):
+                    tl[k]["text"] = ""
+            if isinstance(tl.get("pt"), dict):
+                tl["pt"]["power"] = None
+                tl["pt"]["toughness"] = None
+            if isinstance(tl.get("collector_info"), dict):
+                tl["collector_info"]["artist"] = ""
+                tl["collector_info"]["text"] = ""
+                tl["collector_info"]["set"] = ""
+    for rec in (project.get("recipe") or {}).get("recipes") or []:
+        if isinstance(rec, dict):
+            rec["art_layer"] = {**(rec.get("art_layer") or {}), "source": None, "local_path": None}
+            rtl = rec.get("text_layers") or {}
+            for k in ("title", "mana_cost", "type_line", "oracle_text", "flavor_text"):
+                if isinstance(rtl.get(k), dict):
+                    rtl[k]["text"] = ""
+    save_project_file(project, root_dir=root_dir)
+    return {"status": "ok", "project": project}
+
+
 @router.get("/project/{project_id}")
 async def api_cb_project(project_id: str, root_dir: str = ""):
     project = load_project_file(project_id, root_dir=(root_dir or "").strip() or None)
