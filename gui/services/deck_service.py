@@ -308,7 +308,8 @@ def build_deck_sheets(
             rendered_cache[None] = Image.new("RGB", (blank_w, blank_h), (255, 255, 255))
 
         unique_files = [p for p in dict.fromkeys(slice_files) if p is not None]
-        workers = min(8, os.cpu_count() or 1)
+        max_workers = 4 if dpi >= 600 else 8
+        workers = min(max_workers, os.cpu_count() or 1)
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {
                 executor.submit(render_card_file_to_image, fp, dpi, tmp_dir): fp

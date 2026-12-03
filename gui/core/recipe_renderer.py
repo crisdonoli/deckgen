@@ -1,10 +1,12 @@
 """Draw a resolved frame recipe (core.frame_resolver.build_recipe) onto a PNG canvas."""
 import base64
+from collections import OrderedDict
 import io
 import os
 import re
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -43,9 +45,46 @@ FONT_PREFS = {
 }
 _MANA_TOKEN = re.compile(r"\{([^{}]+)\}")
 _HTTP_USER_AGENT = "DeckGenStudio/2.0 (https://github.com/cridonoso/deckgen)"
-_ART_CACHE = {}
-_FONT_CACHE = {}
-_SYMBOL_CACHE = {}
+class _BoundedLRU:
+    """Thread-safe bounded LRU cache to prevent unbounded RAM growth across long sessions."""
+
+    def __init__(self, maxsize: int) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._data: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()
+
+    def __contains__(self, key) -> bool:
+        with self._lock:
+            return key in self._data
+
+    def __getitem__(self, key):
+        with self._lock:
+            val = self._data[key]
+            self._data.move_to_end(key)
+            return val
+
+    def get(self, key, default=None):
+        with self._lock:
+            if key not in self._data:
+                return default
+            self._data.move_to_end(key)
+            return self._data[key]
+
+    def __setitem__(self, key, value) -> None:
+        with self._lock:
+            self._data[key] = value
+            self._data.move_to_end(key)
+            while len(self._data) > self._maxsize:
+                self._data.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+
+_ART_CACHE = _BoundedLRU(24)
+_FONT_CACHE = _BoundedLRU(64)
+_SYMBOL_CACHE = _BoundedLRU(128)
 _CODE_INDEX = {}
 
 

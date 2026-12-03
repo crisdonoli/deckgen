@@ -35,7 +35,20 @@ export function clearActiveProject() {
   updateProjectBadge(null);
 }
 
+function initLifecycleSocket() {
+  if (window.__deckgenLifecycleWs) return;
+  try {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/lifecycle/ws`);
+    window.__deckgenLifecycleWs = ws;
+    window.addEventListener('pagehide', () => {
+      try { ws.close(); } catch {}
+    }, { once: true });
+  } catch {}
+}
+
 export function initThemeAndNavbar(activeNav) {
+  initLifecycleSocket();
   const savedTheme = localStorage.getItem('deckgen-theme');
   const dark = savedTheme ? savedTheme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');

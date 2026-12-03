@@ -6,12 +6,14 @@ the exported PNG matches the preview. Shapes and text are rendered supersampled 
 anti-aliasing, and canvas shadows are emulated with a Gaussian blur.
 """
 import base64
+from collections import OrderedDict
 import copy
 import io
 import math
 import re
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -41,8 +43,43 @@ _FONT_FILES = {
 _SYNTHETIC_BOLD_FAMILIES = {"mplantinlocal"}
 _FONT_RE = re.compile(r"^(?P<pre>.*?)(?P<size>\d+(?:\.\d+)?)px(?:\s*/\s*\S+)?\s+(?P<families>.+)$")
 _RGBA_RE = re.compile(r"^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$")
-_FONT_CACHE = {}
-_IMAGE_CACHE = {}
+class _BoundedLRU:
+    def __init__(self, maxsize: int) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._data: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()
+
+    def __contains__(self, key) -> bool:
+        with self._lock:
+            return key in self._data
+
+    def __getitem__(self, key):
+        with self._lock:
+            val = self._data[key]
+            self._data.move_to_end(key)
+            return val
+
+    def get(self, key, default=None):
+        with self._lock:
+            if key not in self._data:
+                return default
+            self._data.move_to_end(key)
+            return self._data[key]
+
+    def __setitem__(self, key, value) -> None:
+        with self._lock:
+            self._data[key] = value
+            self._data.move_to_end(key)
+            while len(self._data) > self._maxsize:
+                self._data.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+
+_FONT_CACHE = _BoundedLRU(64)
+_IMAGE_CACHE = _BoundedLRU(48)
 
 
 class _State:

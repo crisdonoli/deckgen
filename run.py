@@ -2,12 +2,14 @@
 """Cross-platform standalone desktop launcher for DeckGen Studio."""
 import argparse
 import copy
+import json
 import multiprocessing
 import os
 import socket
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
 from pathlib import Path
 
@@ -57,6 +59,19 @@ def _configure_stdio_for_windowed_mode(logs_dir: str) -> None:
         sys.stderr = stream
 
 
+def _is_deckgen_running(host: str, port: int) -> bool:
+    """Return True if an existing DeckGen Studio server is already listening on host:port."""
+    health_url = f"http://{host}:{port}/api/health"
+    try:
+        with urllib.request.urlopen(health_url, timeout=0.6) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            return isinstance(data, dict) and data.get("app") == "deckgen-studio"
+    except Exception:
+        return False
+
+
 def _find_open_port(host: str, start_port: int, max_tries: int = 20) -> int:
     for offset in range(max_tries):
         port = start_port + offset
@@ -84,6 +99,34 @@ def _open_browser_when_ready(host: str, port: int, url: str) -> None:
         pass
 
 
+def _watch_browser_lifecycle(server, lifecycle, idle_grace_s: float = 8.0, startup_grace_s: float = 60.0) -> None:
+    """Gracefully shut down the standalone server once all DeckGen browser tabs are closed."""
+    while not server.should_exit:
+        time.sleep(1.0)
+        snap = lifecycle.snapshot()
+        if snap["ws_clients"] > 0 or snap["inflight_requests"] > 0:
+            continue
+        now = time.monotonic()
+        if snap["ever_connected"]:
+            idle_since = max(snap["last_disconnected_at"], snap["last_activity"])
+            if now - idle_since >= idle_grace_s:
+                print("All browser tabs closed — shutting down DeckGen Studio.", flush=True)
+                server.should_exit = True
+                break
+        else:
+            idle_since = max(snap["started_at"], snap["last_activity"])
+            if now - idle_since >= startup_grace_s:
+                print("No browser connected after startup — shutting down DeckGen Studio.", flush=True)
+                server.should_exit = True
+                break
+
+    # Safety fallback in case a background thread prevents clean Uvicorn exit
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+    os._exit(0)
+
+
 def main() -> None:
     # Fast-path helper mode used by pick_native_directory() when running as a frozen executable
     if len(sys.argv) >= 2 and sys.argv[1] == "--pick-dir":
@@ -98,13 +141,39 @@ def main() -> None:
 
     import uvicorn
     from uvicorn.config import LOGGING_CONFIG
-    from app import app as fastapi_app
+    from app import app as fastapi_app, lifecycle
+
+    frozen = getattr(sys, "frozen", False)
 
     parser = argparse.ArgumentParser(description="Launch DeckGen Studio")
     parser.add_argument("--host", default=HOST, help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=PORT, help="Preferred port (default: 8766)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
+    parser.add_argument(
+        "--auto-shutdown",
+        dest="auto_shutdown",
+        action="store_true",
+        default=None,
+        help="Automatically exit once all browser tabs are closed (default: enabled only in packaged app)",
+    )
+    parser.add_argument(
+        "--no-auto-shutdown",
+        dest="auto_shutdown",
+        action="store_false",
+        help="Keep server running even after browser tabs are closed",
+    )
     args = parser.parse_args()
+
+    # Single-instance check: if DeckGen Studio is already running on the requested port,
+    # open a browser tab to it instead of spawning a duplicate background server.
+    if not args.no_browser and _is_deckgen_running(args.host, args.port):
+        existing_url = f"http://{args.host}:{args.port}/"
+        print(f"DeckGen Studio already running on {existing_url} — opening browser tab.", flush=True)
+        try:
+            webbrowser.open(existing_url)
+        except Exception:
+            pass
+        return
 
     port = _find_open_port(args.host, args.port)
     url = f"http://{args.host}:{port}/"
@@ -118,18 +187,29 @@ def main() -> None:
         ).start()
 
     log_config = copy.deepcopy(LOGGING_CONFIG)
-    if getattr(sys, "frozen", False):
+    if frozen:
         log_config["formatters"]["default"]["use_colors"] = False
         log_config["formatters"]["access"]["use_colors"] = False
 
-    uvicorn.run(
+    config = uvicorn.Config(
         fastapi_app,
         host=args.host,
         port=port,
         log_level="info",
         log_config=log_config,
-        use_colors=not getattr(sys, "frozen", False),
+        use_colors=not frozen,
     )
+    server = uvicorn.Server(config)
+
+    enable_auto_shutdown = args.auto_shutdown if args.auto_shutdown is not None else (frozen and not args.no_browser)
+    if enable_auto_shutdown:
+        threading.Thread(
+            target=_watch_browser_lifecycle,
+            args=(server, lifecycle),
+            daemon=True,
+        ).start()
+
+    server.run()
 
 
 if __name__ == "__main__":
