@@ -181,6 +181,8 @@ function cloneCardSnapshot(card) {
     custom_art_data: card.custom_art_data || null,
     art_over_top: Boolean(card.art_over_top),
     hide_card_text: Boolean(card.hide_card_text),
+    _auto_pt_unhide: card._auto_pt_unhide === false ? false : undefined,
+    _manual_pt_show: card._manual_pt_show ? true : undefined,
     crop_mask: card.crop_mask || 'classic_box',
     layer_order: card.layer_order || null,
     hidden_layers: card.hidden_layers || {},
@@ -2801,6 +2803,7 @@ function renderFrameSelectors(card) {
         card.frame_components[k] = '';
         card.hidden_layers = card.hidden_layers || {};
         card.hidden_layers[k] = true;
+        if (k === 'pt_box') card._auto_pt_unhide = false;
         valSpan.textContent = '(None)';
         menu.style.display = 'none';
         hideFrameHoverPreview();
@@ -2824,6 +2827,10 @@ function renderFrameSelectors(card) {
           card.frame_components[k] = it.rel_path;
           card.hidden_layers = card.hidden_layers || {};
           delete card.hidden_layers[k];
+          if (k === 'pt_box') {
+            card._auto_pt_unhide = false;
+            card._manual_pt_show = true;
+          }
           valSpan.textContent = it.label;
           menu.style.display = 'none';
           hideFrameHoverPreview();
@@ -2903,7 +2910,9 @@ async function openDetail(cardId) {
 
   if (card.project_id) {
     try {
-      const resp = await fetch(`/api/card-builder/project/${encodeURIComponent(card.project_id)}`);
+      const rdir = getActiveRootDir() || '';
+      const q = rdir ? `?root_dir=${encodeURIComponent(rdir)}` : '';
+      const resp = await fetch(`/api/card-builder/project/${encodeURIComponent(card.project_id)}${q}`);
       if (resp.ok) {
         const project = await resp.json();
         state.project = project;
@@ -4499,7 +4508,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         const isOpen = pid === state.project?.project_id;
         let project = isOpen ? state.project : null;
         if (!project) {
-          const pr = await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}`);
+          const pr = await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}?root_dir=${encodeURIComponent(rootDir)}`);
           if (pr.ok) project = await pr.json();
         }
         const faces = project?.faces || [];
@@ -4510,8 +4519,8 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
           if (isOpen && idx === state.faceIndex) {
             // The face on screen: the live card object.
             faceCard = c;
-          } else if (!c.faces_ui && !isOpen && pos === 0) {
-            // Card saved before per-face edits existed: its fields are face 1's.
+          } else if (!c.faces_ui?.[String(idx)] && !isOpen && pos === 0) {
+            // Card saved before per-face edits existed (or edited on top-level without faces_ui[0]): use its fields for face 1.
             faceCard = c;
           } else {
             // Project defaults for this face, then the edits saved for it (if any).
@@ -4520,11 +4529,16 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
             applyFaceSnapshot(faceCard, c.faces_ui?.[String(idx)], f);
           }
           syncProjectFaceFromCard(faceCard, f);
-          const spec = await buildCardExportSpec(faceCard, f, { set_symbol: project.set_symbol });
+          const spec = await buildCardExportSpec(faceCard, f, {
+            set_symbol: project.set_symbol,
+            resolveArtUrl: toSameOriginUrl,
+          });
           if (spec) specs[idx] = spec;
         }
         if (Object.keys(specs).length) frameSpecs[pid] = specs;
-      } catch {}
+      } catch (err) {
+        console.warn('[ExportBatch] Failed to build export spec for', pid, err);
+      }
     }
     const resp = await fetch('/api/card-builder/export-batch', {
       method: 'POST',
@@ -4719,6 +4733,8 @@ function bindChangeArtModal() {
     L.art = { x: 0, y: 0, w: 750, h: 1050, scale: 1.0, offset_x: 0, offset_y: 0 };
     card.art_over_top = false;
     card.hide_card_text = true;
+    card._auto_pt_unhide = false;
+    card._manual_pt_show = false;
     card.hidden_layers = {
       ...(card.hidden_layers || {}),
       background: true,
@@ -4727,6 +4743,7 @@ function bindChangeArtModal() {
       type_box: true,
       textbox: true,
       name_box: true,
+      nickname_box: true,
       crown: true,
       border: true,
       pt_box: true,
@@ -4748,6 +4765,7 @@ function bindChangeArtModal() {
     if (!card || !card.hide_card_text) return;
     pushUndoState(card);
     card.hide_card_text = false;
+    delete card._auto_pt_unhide;
     const L = ensureCardLayout(card);
     L.art = { ...DEFAULT_LAYOUT.art };
     card.hidden_layers = card.hidden_layers || {};

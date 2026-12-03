@@ -760,12 +760,16 @@ def load_project_file(project_id: str, root_dir: str | None = None):
     name = os.path.basename(project_id)
     if name != project_id or not project_id or name in (".", ".."):
         return None
-    path = os.path.join(PROJECTS_DIR, "%s.json" % project_id)
-    if not os.path.isfile(path) and root_dir and os.path.isdir(root_dir):
+    path = None
+    if root_dir and os.path.isdir(root_dir):
         alt = os.path.join(os.path.abspath(root_dir), "cards", "json", "%s.json" % project_id)
         if os.path.isfile(alt):
             path = alt
-    if not os.path.isfile(path):
+    if path is None:
+        cand = os.path.join(PROJECTS_DIR, "%s.json" % project_id)
+        if os.path.isfile(cand):
+            path = cand
+    if path is None:
         return None
     with open(path, "r", encoding="utf-8") as f:
         project = json.load(f)

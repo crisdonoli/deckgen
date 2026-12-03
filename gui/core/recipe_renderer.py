@@ -1310,8 +1310,8 @@ def render_recipe(recipe: dict, art_override=None, canvas: tuple = DEFAULT_CANVA
         spec_w = float(frame_spec.get("canvas_width") or base_w)
         replay_canvas_ops(image, text_ops, warnings, scale=width / spec_w)
     else:
-        draw_set_symbol(image, face, layout, warnings)
         if not (use_spec and frame_spec.get("hide_text")):
+            draw_set_symbol(image, face, layout, warnings)
             draw_text(image, face, layout, warnings)
     if image.size != (out_w, out_h):
         image = image.resize((out_w, out_h), Image.LANCZOS)

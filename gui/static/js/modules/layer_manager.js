@@ -958,7 +958,17 @@ export function syncProjectFaceFromCard(card, face) {
   const ptEntry = ensureEntry('pt');
   ptEntry.power = card.power !== null && card.power !== undefined && String(card.power).trim() !== '' ? String(card.power).trim() : null;
   ptEntry.toughness = card.toughness !== null && card.toughness !== undefined && String(card.toughness).trim() !== '' ? String(card.toughness).trim() : null;
-  if (ptEntry.power && card.hidden_layers?.pt_box && card._auto_pt_unhide !== false) {
+  if (
+    card.hide_card_text
+    && card.hidden_layers?.background
+    && card.hidden_layers?.textbox
+    && card._auto_pt_unhide === undefined
+    && !card._manual_pt_show
+  ) {
+    card.hidden_layers.pt_box = true;
+    card._auto_pt_unhide = false;
+  }
+  if (ptEntry.power && !card.hide_card_text && card.hidden_layers?.pt_box && card._auto_pt_unhide !== false) {
     delete card.hidden_layers.pt_box;
     card._auto_pt_unhide = false;
   }
@@ -1397,6 +1407,10 @@ export class LayerManager {
         e.stopPropagation();
         card.hidden_layers = normalizeHiddenLayers(card.hidden_layers);
         card.hidden_layers[key] = !card.hidden_layers[key];
+        if (key === 'pt_box') {
+          card._auto_pt_unhide = false;
+          card._manual_pt_show = !card.hidden_layers[key];
+        }
         this.render(card);
         this.onChange?.(card);
       });
@@ -3247,7 +3261,7 @@ export function buildFrameExportSpec(card, face = null, size = { width: 1500, he
       });
       continue;
     }
-    if (key === 'background' && !split) {
+    if (key === 'background' && !split && !hidden[key] && !card.hide_card_text) {
       layers.push({ key: 'pw_backdrop', ops: recordPlaneswalkerBackdrop(face, width, height) });
     }
     if (base === 'nickname_box') {
