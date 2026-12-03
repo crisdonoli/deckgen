@@ -27,6 +27,7 @@ function ensureDgConfig() {
         paper: 'a4',
         landscape: false,
         cut: 'corners',
+        cut_faces: 'both',
         card_spacing: 0,
         color: '#ff0000',
         thickness: 0.5,
@@ -72,6 +73,7 @@ function readControlsToConfig() {
   cfg.card_spacing = parseFloat(document.getElementById('dg-spacing').value) || 0;
   cfg.bleed_mm = Math.max(0, Math.min(5, parseFloat(document.getElementById('dg-bleed').value) || 0));
   cfg.cut = document.getElementById('dg-cut').value;
+  cfg.cut_faces = document.getElementById('dg-cut-faces')?.value || 'both';
   cfg.color = document.getElementById('dg-cut-color').value;
   cfg.thickness = parseFloat(document.getElementById('dg-thickness').value) || 0.5;
   cfg.mark_len = parseFloat(document.getElementById('dg-mark-len').value) || 3.0;
@@ -87,6 +89,11 @@ function applyConfigToControls(cfg) {
   document.getElementById('dg-spacing').value = cfg.card_spacing ?? 0;
   document.getElementById('dg-bleed').value = cfg.bleed_mm ?? 0;
   document.getElementById('dg-cut').value = cfg.cut || 'corners';
+  const cutFacesEl = document.getElementById('dg-cut-faces');
+  if (cutFacesEl) {
+    cutFacesEl.value = cfg.cut_faces || 'both';
+    cutFacesEl.disabled = (cfg.cut || 'corners') === 'none';
+  }
   document.getElementById('dg-cut-color').value = cfg.color || '#ff0000';
   document.getElementById('dg-thickness').value = cfg.thickness ?? 0.5;
   document.getElementById('dg-mark-len').value = cfg.mark_len ?? 3.0;
@@ -168,6 +175,7 @@ async function fetchFacePreview(face, page) {
       paper: cfg.paper,
       landscape: cfg.landscape,
       cut: cfg.cut,
+      cut_faces: cfg.cut_faces || 'both',
       color: cfg.color,
       thickness: cfg.thickness,
       mark_len: cfg.mark_len,
@@ -246,10 +254,14 @@ async function persist() {
     showToast('Configuración guardada en state.json');
   });
 
-  ['dg-paper', 'dg-landscape', 'dg-spacing', 'dg-bleed', 'dg-cut', 'dg-cut-color', 'dg-thickness', 'dg-mark-len', 'dg-duplex-flip', 'dg-dfc-backs'].forEach((id) => {
+  ['dg-paper', 'dg-landscape', 'dg-spacing', 'dg-bleed', 'dg-cut', 'dg-cut-faces', 'dg-cut-color', 'dg-thickness', 'dg-mark-len', 'dg-duplex-flip', 'dg-dfc-backs'].forEach((id) => {
     document.getElementById(id).addEventListener('change', () => {
       const cfg = readControlsToConfig();
       if (id === 'dg-paper' || id === 'dg-landscape') showBackOffsetControls(cfg);
+      if (id === 'dg-cut') {
+        const cutFacesEl = document.getElementById('dg-cut-faces');
+        if (cutFacesEl) cutFacesEl.disabled = cfg.cut === 'none';
+      }
       persist();
       refreshPreviews();
     });
@@ -480,6 +492,7 @@ async function persist() {
       paper: cfg.paper,
       landscape: cfg.landscape,
       cut: cfg.cut,
+      cut_faces: cfg.cut_faces || 'both',
       color: cfg.color,
       thickness: cfg.thickness,
       mark_len: cfg.mark_len,

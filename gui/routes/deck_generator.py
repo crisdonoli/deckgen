@@ -119,6 +119,7 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
     paper = payload.get("paper", "a4")
     landscape = bool(payload.get("landscape", False))
     cut = payload.get("cut", "corners")
+    cut_faces = payload.get("cut_faces", "both")
     color = payload.get("color", "#ff0000")
     thickness = float(payload.get("thickness", 0.5))
     mark_len = float(payload.get("mark_len", 3.0))
@@ -144,6 +145,7 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
                 paper=paper,
                 landscape=landscape,
                 cut=cut,
+                cut_faces=cut_faces,
                 color=color,
                 thickness=thickness,
                 mark_len=mark_len,
@@ -191,6 +193,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     paper = payload.get("paper", "a4")
     landscape = bool(payload.get("landscape", False))
     cut = payload.get("cut", "corners")
+    cut_faces = payload.get("cut_faces", "both")
     color = payload.get("color", "#ff0000")
     thickness = float(payload.get("thickness", 0.5))
     mark_len = float(payload.get("mark_len", 3.0))
@@ -226,6 +229,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
                 paper=paper,
                 landscape=landscape,
                 cut=cut,
+                cut_faces=cut_faces,
                 color=color,
                 thickness=thickness,
                 mark_len=mark_len,
@@ -283,6 +287,7 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
     paper = payload.get("paper", "a4")
     landscape = bool(payload.get("landscape", False))
     cut = payload.get("cut", "corners")
+    cut_faces = payload.get("cut_faces", "both")
     color = payload.get("color", "#ff0000")
     thickness = float(payload.get("thickness", 0.5))
     mark_len = float(payload.get("mark_len", 3.0))
@@ -362,10 +367,16 @@ def _draw_calibration_sheet(paper_w_mm, paper_h_mm, dpi, marker):
     d = ImageDraw.Draw(img)
     border = mm(10)
     d.rectangle([border, border, W - border, H - border], outline=(60, 60, 60), width=max(1, mm(0.3)))
-    try:
-        font = ImageFont.truetype("DejaVuSans.ttf", max(10, mm(2.4)))
-    except Exception:
-        font = ImageFont.load_default()
+    font_size = max(10, mm(2.4))
+    font = None
+    for font_name in ("DejaVuSans.ttf", "arial.ttf", "segoeui.ttf"):
+        try:
+            font = ImageFont.truetype(font_name, font_size)
+            break
+        except Exception:
+            continue
+    if font is None:
+        font = ImageFont.load_default(size=font_size)
     # Ruler along the top edge (X axis, mm from the left border)
     for x_mm in range(0, int(paper_w_mm) + 1):
         x = border + mm(x_mm)

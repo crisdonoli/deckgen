@@ -4710,6 +4710,55 @@ function bindChangeArtModal() {
     });
   }
 
+  function applyFullCardOverlay(card, url, toastMsg) {
+    if (!card || !url) return;
+    pushUndoState(card);
+    card.custom_art_data = url.startsWith('data:') ? url : '';
+    if (!url.startsWith('data:')) card.art_crop_url = url;
+    const L = ensureCardLayout(card);
+    L.art = { x: 0, y: 0, w: 750, h: 1050, scale: 1.0, offset_x: 0, offset_y: 0 };
+    card.art_over_top = false;
+    card.hide_card_text = true;
+    card.hidden_layers = {
+      ...(card.hidden_layers || {}),
+      background: true,
+      pinlines: true,
+      title_box: true,
+      type_box: true,
+      textbox: true,
+      name_box: true,
+      crown: true,
+      border: true,
+      pt_box: true,
+    };
+    Object.keys(card.duplicated_layers || {}).forEach((dk) => {
+      card.hidden_layers[dk] = true;
+    });
+    delete card.hidden_layers.art;
+    quickEditArtCallback = null;
+    pendingProjectArt = false;
+    modal.classList.remove('open');
+    populateDetailControls(card);
+    renderCardCanvas(card);
+    persistState(true);
+    showToast(toastMsg || 'Full card image applied — toggle vector layers in Layer Manager anytime');
+  }
+
+  function restoreCardFromFullCardMode(card) {
+    if (!card || !card.hide_card_text) return;
+    pushUndoState(card);
+    card.hide_card_text = false;
+    const L = ensureCardLayout(card);
+    L.art = { ...DEFAULT_LAYOUT.art };
+    card.hidden_layers = card.hidden_layers || {};
+    ['background', 'pinlines', 'title_box', 'type_box', 'textbox', 'name_box', 'crown', 'pt_box'].forEach((k) => {
+      if (card.frame_components?.[k]) delete card.hidden_layers[k];
+      else card.hidden_layers[k] = true;
+    });
+    card.hidden_layers.border = true;
+    populateDetailControls(card);
+  }
+
   async function searchMpcFillArt() {
     const q = (document.getElementById('cb-ca-mpc-q')?.value || '').trim();
     const grid = document.getElementById('cb-ca-mpc-grid');
@@ -4732,50 +4781,10 @@ function bindChangeArtModal() {
           const mode = document.querySelector('input[name="cb-ca-mpc-mode"]:checked')?.value || 'crop';
           if (mode === 'full_card') {
             const card = getActiveCard();
-            if (!card) return;
-            pushUndoState(card);
-            card.custom_art_data = '';
-            card.art_crop_url = `/api/art/proxy?url=${encodeURIComponent(it.image_url)}&trim_bleed=1`;
-            const L = ensureCardLayout(card);
-            L.art = { x: 0, y: 0, w: 750, h: 1050, scale: 1.0, offset_x: 0, offset_y: 0 };
-            card.art_over_top = false;
-            card.hide_card_text = true;
-            card.hidden_layers = {
-              ...(card.hidden_layers || {}),
-              background: true,
-              pinlines: true,
-              title_box: true,
-              type_box: true,
-              textbox: true,
-              name_box: true,
-              crown: true,
-              border: true,
-              pt_box: true,
-            };
-            Object.keys(card.duplicated_layers || {}).forEach((dk) => {
-              card.hidden_layers[dk] = true;
-            });
-            delete card.hidden_layers.art;
-            modal.classList.remove('open');
-            populateDetailControls(card);
-            renderCardCanvas(card);
-            persistState(true);
-            showToast('Full MPCFill card applied — toggle vector layers in Layer Manager anytime');
+            const fullUrl = `/api/art/proxy?url=${encodeURIComponent(it.image_url)}&trim_bleed=1`;
+            applyFullCardOverlay(card, fullUrl, 'Full MPCFill card applied — toggle vector layers in Layer Manager anytime');
           } else {
-            const card = getActiveCard();
-            if (card && card.hide_card_text) {
-              pushUndoState(card);
-              card.hide_card_text = false;
-              const L = ensureCardLayout(card);
-              L.art = { ...DEFAULT_LAYOUT.art };
-              card.hidden_layers = card.hidden_layers || {};
-              ['background', 'pinlines', 'title_box', 'type_box', 'textbox', 'name_box', 'crown', 'pt_box'].forEach((k) => {
-                if (card.frame_components?.[k]) delete card.hidden_layers[k];
-                else card.hidden_layers[k] = true;
-              });
-              card.hidden_layers.border = true;
-              populateDetailControls(card);
-            }
+            restoreCardFromFullCardMode(getActiveCard());
             const chosenUrl = `/api/art/proxy?url=${encodeURIComponent(it.image_url)}&crop_art=1`;
             selectArt(chosenUrl, it.source);
           }
@@ -4825,8 +4834,26 @@ function bindChangeArtModal() {
   upInput.addEventListener('change', async () => {
     const file = upInput.files?.[0];
     if (!file) return;
-    const relPath = await uploadArtFile(file);
-    selectArt(relPath, '');
+    try {
+      const factor = Number(document.getElementById('cb-ca-upscale')?.value || 1);
+      const toUpload = factor > 1
+        ? await upscaleArtFile(file, factor, file.name.replace(/\.[^.]+$/, '') + '.png')
+        : file;
+      const relPath = await uploadArtFile(toUpload);
+      const mode = document.querySelector('input[name="cb-ca-upload-mode"]:checked')?.value || 'art_only';
+      if (mode === 'full_card') {
+        applyFullCardOverlay(
+          getActiveCard(),
+          relPath,
+          'Full custom card applied — toggle vector layers in Layer Manager anytime',
+        );
+      } else {
+        restoreCardFromFullCardMode(getActiveCard());
+        selectArt(relPath, '');
+      }
+    } finally {
+      upInput.value = '';
+    }
   });
 }
 

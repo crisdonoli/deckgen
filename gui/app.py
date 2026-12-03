@@ -2,14 +2,15 @@ import logging
 import os
 import sys
 
-_GUI_DIR = os.path.dirname(os.path.abspath(__file__))
-if _GUI_DIR not in sys.path:
-    sys.path.insert(0, _GUI_DIR)
+if not getattr(sys, "frozen", False):
+    _GUI_DIR = os.path.dirname(os.path.abspath(__file__))
+    if _GUI_DIR not in sys.path:
+        sys.path.insert(0, _GUI_DIR)
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
-from config import ASSETS_DIR
+from config import ASSETS_DIR, STATIC_DIR
 from core.art_index import art_index
 from routes import art, card_builder, deck_generator, pages, workspace
 
@@ -17,9 +18,10 @@ from routes import art, card_builder, deck_generator, pages, workspace
 def create_app() -> FastAPI:
     app = FastAPI(title="DeckGen Studio", version="2.0.0")
 
-    static_dir = os.path.join(_GUI_DIR, "static")
-    if os.path.isdir(static_dir):
-        app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    if os.path.isdir(STATIC_DIR):
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    else:
+        logging.warning("STATIC_DIR does not exist, /static not mounted: %s", STATIC_DIR)
 
     if os.path.isdir(ASSETS_DIR):
         app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")

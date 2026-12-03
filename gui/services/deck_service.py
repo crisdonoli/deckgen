@@ -178,6 +178,7 @@ def build_deck_sheets(
     paper: str = "a4",
     landscape: bool = False,
     cut: str = "corners",
+    cut_faces: str = "both",
     color: str = "#ff0000",
     thickness: float = 0.5,
     mark_len: float = 3.0,
@@ -203,6 +204,9 @@ def build_deck_sheets(
         raise ValueError(f"Invalid face: {face}")
     if cut not in ("none", "full", "corners"):
         raise ValueError(f"Invalid cut mode: {cut}")
+    if cut_faces not in ("both", "fronts", "backs"):
+        cut_faces = "both"
+    effective_cut = cut if (cut_faces == "both" or cut_faces == face) else "none"
 
     dpi = PREVIEW_DPI if preview else max(150, min(1200, int(export_dpi)))
     paper_w_mm, paper_h_mm = PAPER_SIZES[paper]
@@ -326,7 +330,7 @@ def build_deck_sheets(
             paper,
             landscape,
             dpi,
-            cut,
+            effective_cut,
             color,
             thickness,
             mark_len,

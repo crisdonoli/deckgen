@@ -17,6 +17,7 @@ DEFAULT_DECK_GEN_CONFIG = {
     "paper": "a4",
     "landscape": False,
     "cut": "corners",
+    "cut_faces": "both",
     "card_spacing": 0.0,
     "color": "#ff0000",
     "thickness": 0.5,
@@ -250,22 +251,31 @@ def pick_native_directory(initial_dir: Optional[str] = None) -> Dict[str, Any]:
         # Do not fall back to tkinter on Linux: Tk's X11 askdirectory is tiny and returns the parent folder when a subfolder is highlighted.
         return {"supported": False, "path": None, "reason": "No native GTK/Qt dialog available; use web folder browser"}
 
-    script = (
-        "import tkinter as tk\n"
-        "from tkinter import filedialog\n"
-        "root = tk.Tk()\n"
-        "root.withdraw()\n"
-        "root.attributes('-topmost', True)\n"
-        f"p = filedialog.askdirectory(initialdir={repr(start_dir)})\n"
-        "print(p or '')\n"
-    )
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            timeout=60,
+    kwargs: Dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": 120,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--pick-dir", start_dir]
+    else:
+        script = (
+            "import tkinter as tk\n"
+            "from tkinter import filedialog\n"
+            "root = tk.Tk()\n"
+            "root.withdraw()\n"
+            "root.attributes('-topmost', True)\n"
+            f"p = filedialog.askdirectory(initialdir={repr(start_dir)})\n"
+            "root.destroy()\n"
+            "print(p or '')\n"
         )
+        cmd = [sys.executable, "-c", script]
+
+    try:
+        proc = subprocess.run(cmd, **kwargs)
         if proc.returncode != 0:
             return {"supported": False, "path": None, "reason": proc.stderr.strip()}
         chosen = proc.stdout.strip()

@@ -9,5 +9,9 @@ decks_json
 gui/data/cache/
 
 .venv
+venv/
+build/
+dist/
+Output/
 .DS_Store
 CLAUDE.md

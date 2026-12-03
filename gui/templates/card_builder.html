@@ -867,7 +867,17 @@
           <div id="cb-ca-wm-grid" class="art-results-grid"></div>
         </div>
 
-        <div id="cb-ca-panel-upload" class="cb-ca-panel" style="display:none; text-align:center; padding:24px;">
+        <div id="cb-ca-panel-upload" class="cb-ca-panel" style="display:none; text-align:center; padding:18px 24px;">
+          <div style="display:flex; flex-direction:column; gap:5px; margin:0 auto 14px; max-width:580px; text-align:left; padding:8px 10px; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-sm);">
+            <label class="row" style="font-size:11.5px; cursor:pointer; gap:6px;">
+              <input type="radio" name="cb-ca-upload-mode" value="art_only" checked>
+              <span><i data-ico="crop" data-ico-size="12"></i> <strong>Artwork only</strong> — replaces art &amp; keeps Card Builder frame and Scryfall text</span>
+            </label>
+            <label class="row" style="font-size:11.5px; cursor:pointer; gap:6px;">
+              <input type="radio" name="cb-ca-upload-mode" value="full_card">
+              <span><i data-ico="image" data-ico-size="12"></i> <strong>Full Card Overlay</strong> — replaces the complete card &amp; hides Scryfall text/frame (like MPCFill; you can still overlay vector components from Layer Manager)</span>
+            </label>
+          </div>
           <input type="file" id="cb-ca-upload-input" accept=".png,.jpg,.jpeg,.webp" hidden>
           <button type="button" id="cb-ca-upload-btn" class="btn btn-primary btn-lg">Choose image from your computer</button>
           <div class="row" style="justify-content:center; margin-top:10px;">

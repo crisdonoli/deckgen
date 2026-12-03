@@ -3,10 +3,11 @@ from string import Template
 from fastapi import APIRouter
 from fastapi.responses import FileResponse, HTMLResponse
 
+from config import STATIC_DIR, TEMPLATES_DIR
+
 router = APIRouter()
-_GUI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_TEMPLATES_DIR = os.path.join(_GUI_DIR, "templates")
-_FAVICON_PATH = os.path.join(_GUI_DIR, "static", "images", "card-builder.svg")
+_TEMPLATES_DIR = TEMPLATES_DIR
+_FAVICON_PATH = os.path.join(STATIC_DIR, "images", "card-builder.svg")
 
 
 @router.get("/favicon.ico", include_in_schema=False)

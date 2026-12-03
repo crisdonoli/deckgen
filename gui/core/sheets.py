@@ -123,6 +123,7 @@ def generate_base_sheets(
         canvas = Image.new("RGB", paper_px, (255, 255, 255))
         batch = images[sheet_idx : sheet_idx + cards_per_sheet]
         placed: List[Tuple[Image.Image, int, int]] = []
+        placed_grid: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
 
         for idx, image in enumerate(batch):
             abs_idx = global_start_index + sheet_idx + idx
@@ -141,7 +142,53 @@ def generate_base_sheets(
                 x, y = x_front, y_front
                 img_to_paste = _apply_individual_card_scale(image, w, h, scale)
 
-            placed.append((img_to_paste, x + off_x, y + off_y))
+            px, py = x + off_x, y + off_y
+            placed.append((img_to_paste, px, py))
+            placed_grid[(row, col)] = (px, py, img_to_paste.width, img_to_paste.height)
+
+        # Paint black separation gutters between adjacent cards when card_spacing > 0
+        # so the gap between cards is black instead of white (and stays mirror-symmetric).
+        if gap_px > 0 and placed_grid:
+            draw = ImageDraw.Draw(canvas)
+            for (r, c), (x1, y1, w1, h1) in placed_grid.items():
+                right_neighbor = placed_grid.get((r, c + 1))
+                if right_neighbor is not None:
+                    x2, y2, w2, h2 = right_neighbor
+                    gx0 = min(x1 + w1, x2 + w2)
+                    gx1 = max(x1, x2) - 1
+                    gy0 = min(y1, y2)
+                    gy1 = max(y1 + h1, y2 + h2) - 1
+                    if gx0 <= gx1 and gy0 <= gy1:
+                        draw.rectangle([gx0, gy0, gx1, gy1], fill=(0, 0, 0))
+
+                bottom_neighbor = placed_grid.get((r + 1, c))
+                if bottom_neighbor is not None:
+                    x2, y2, w2, h2 = bottom_neighbor
+                    gx0 = min(x1, x2)
+                    gx1 = max(x1 + w1, x2 + w2) - 1
+                    gy0 = min(y1 + h1, y2 + h2)
+                    gy1 = max(y1, y2) - 1
+                    if gx0 <= gx1 and gy0 <= gy1:
+                        draw.rectangle([gx0, gy0, gx1, gy1], fill=(0, 0, 0))
+
+                diag_neighbor = placed_grid.get((r + 1, c + 1))
+                if right_neighbor is not None and bottom_neighbor is not None:
+                    x_r, _, w_r, _ = right_neighbor
+                    _, y_b, _, _ = bottom_neighbor
+                    ix0 = min(x1 + w1, x_r + w_r)
+                    ix1 = max(x1, x_r) - 1
+                    iy0 = y1 + h1
+                    iy1 = y_b - 1
+                    if ix0 <= ix1 and iy0 <= iy1:
+                        draw.rectangle([ix0, iy0, ix1, iy1], fill=(0, 0, 0))
+                elif diag_neighbor is not None and (right_neighbor is not None or bottom_neighbor is not None):
+                    x_d, y_d, w_d, _ = diag_neighbor
+                    ix0 = min(x1 + w1, x_d + w_d)
+                    ix1 = max(x1, x_d) - 1
+                    iy0 = y1 + h1
+                    iy1 = y_d - 1
+                    if ix0 <= ix1 and iy0 <= iy1:
+                        draw.rectangle([ix0, iy0, ix1, iy1], fill=(0, 0, 0))
 
         # Black bleed border: a rectangle bleed_px larger than each card, drawn under all
         # cards first, so it only shows where a card edge faces the white sheet.

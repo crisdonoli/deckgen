@@ -10,13 +10,13 @@ import uuid
 
 import httpx
 
-from config import DATA_DIR, WORKSPACES_DIR
+from config import CARD_SCRYFALL_CACHE_DIR, DATA_DIR, WORKSPACES_DIR
 from core.asset_paths import frame_url
 from core.card_layouts import get_template_layout
 from core.frame_resolver import _infer_template_name, build_recipe
 from core.workspace import atomic_write_json, ensure_workspace_subdirs, load_project_from_dir, save_project_state
 
-CACHE_DIR = os.path.join(DATA_DIR, "cache", "scryfall")
+CACHE_DIR = CARD_SCRYFALL_CACHE_DIR
 CARD_JSON_CACHE_DIR = os.path.join(CACHE_DIR, "cards_json")
 PROJECTS_DIR = WORKSPACES_DIR
 USER_AGENT = "DeckGenStudio/2.0 (https://github.com/cridonoso/deckgen)"
