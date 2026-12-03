@@ -181,6 +181,21 @@ Projects saved with the older `Templates/<style>` layout are **not** migrated; r
 
 If you find this project useful, you can support its development here: [Buy Me a Coffee](https://buymeacoffee.com/cridonoso)
 
+## Compile Win App
+If new dependencies are included in `requirements.txt`:
+```bash
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+In general, new files or folders are automatically detected. If not you can add it on `build.spec`. 
+
+If you want to change the App Version, modify `MyAppVersion` in `/installer.iss`
+
+Finally run: 
+
+```bash
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
+```
+
 ## License
 
 This project is free and open-source software licensed under the **MIT License**.
