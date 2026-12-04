@@ -112,3 +112,14 @@ RENDER_CACHE_DIR = str(Path(CACHE_ROOT) / "render_cache")
 PREVIEW_CACHE_DIR = str(Path(CACHE_ROOT) / "preview_cache")
 SCRYFALL_CACHE_DIR = str(Path(CACHE_ROOT) / "scryfall_cache")
 
+
+def get_default_back_path() -> str | None:
+    """Return the path to assets/default_back.png (or default-back.png) if present."""
+    for candidate in (
+        Path(ASSETS_DIR) / "default_back.png",
+        Path(ASSETS_DIR) / "default-back.png",
+        Path(FRAMES_DIR) / "cardbacks" / "cardback.png",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None

@@ -2789,11 +2789,12 @@ async function createBlankCard() {
   setGlobalLoading(true, 'Creating blank card...');
   try {
     const existingNames = new Set((cb.cards || []).map((c) => String(c.name || '').trim().toLowerCase()));
-    let cardName = 'New Card';
-    let n = 2;
+    const shortTag = Math.random().toString(36).slice(2, 6);
+    let idx = (cb.cards || []).length + 1;
+    let cardName = `Card_${idx}_${shortTag}`;
     while (existingNames.has(cardName.toLowerCase())) {
-      cardName = `New Card ${n}`;
-      n += 1;
+      idx += 1;
+      cardName = `Card_${idx}_${shortTag}`;
     }
 
     const resp = await fetch('/api/card-builder/create-blank', {
@@ -2810,7 +2811,7 @@ async function createBlankCard() {
     const card = {
       id: pid,
       project_id: pid,
-      name: '',
+      name: project.name || cardName,
       official_name: '',
       original_name: '',
       mana_cost: '',
@@ -4604,6 +4605,61 @@ function bindDetailEvents() {
   });
 }
 
+function promptCardBuilderExportCollision(collisions) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('cb-export-collision-modal');
+    const listEl = document.getElementById('cb-exp-col-list');
+    const closeBtn = document.getElementById('cb-exp-col-close');
+    const cancelBtn = document.getElementById('cb-exp-col-cancel');
+    const overwriteBtn = document.getElementById('cb-exp-col-overwrite');
+    const renameBtn = document.getElementById('cb-exp-col-rename');
+    const autotagBtn = document.getElementById('cb-exp-col-autotag');
+    if (!modal || !listEl) return resolve({ mode: 'overwrite' });
+
+    listEl.innerHTML = '';
+    const inputs = new Map();
+    (collisions || []).forEach((col) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex; flex-direction:column; gap:4px; padding:8px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2);';
+      row.innerHTML = `
+        <div style="font-size:12px;"><strong>${col.name || col.stem}</strong> <span style="color:var(--text-muted);">(${col.stem})</span></div>
+        <input type="text" class="input cb-exp-col-rename-input" value="${col.suggested_name || `${col.stem}_1`}" style="font-size:12px;" placeholder="New filename...">
+      `;
+      const inp = row.querySelector('input');
+      inputs.set(col.project_id, inp);
+      listEl.appendChild(row);
+    });
+
+    const cleanup = (result) => {
+      modal.classList.remove('open');
+      closeBtn?.removeEventListener('click', onCancel);
+      cancelBtn?.removeEventListener('click', onCancel);
+      overwriteBtn?.removeEventListener('click', onOverwrite);
+      renameBtn?.removeEventListener('click', onRename);
+      autotagBtn?.removeEventListener('click', onAutotag);
+      resolve(result);
+    };
+    const onCancel = () => cleanup(null);
+    const onOverwrite = () => cleanup({ mode: 'overwrite' });
+    const onAutotag = () => cleanup({ mode: 'auto_tag' });
+    const onRename = () => {
+      const custom_names = {};
+      inputs.forEach((inp, pid) => {
+        const val = (inp.value || '').trim();
+        if (val) custom_names[pid] = val;
+      });
+      cleanup({ mode: 'auto_tag', custom_names });
+    };
+
+    closeBtn?.addEventListener('click', onCancel);
+    cancelBtn?.addEventListener('click', onCancel);
+    overwriteBtn?.addEventListener('click', onOverwrite);
+    renameBtn?.addEventListener('click', onRename);
+    autotagBtn?.addEventListener('click', onAutotag);
+    modal.classList.add('open');
+  });
+}
+
 async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
   const rootDir = getActiveRootDir();
   if (!rootDir) return showToast('Create or load a project on Home first.');
@@ -4661,19 +4717,36 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         console.warn('[ExportBatch] Failed to build export spec for', pid, err);
       }
     }
-    const resp = await fetch('/api/card-builder/export-batch', {
+    const basePayload = {
+      root_dir: rootDir,
+      project_ids: projectIds,
+      frame_specs: frameSpecs,
+      face,
+      export_format: format,
+      export_dpi: dpi,
+    };
+    let resp = await fetch('/api/card-builder/export-batch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        root_dir: rootDir,
-        project_ids: projectIds,
-        frame_specs: frameSpecs,
-        face,
-        export_format: format,
-        export_dpi: dpi,
-      }),
+      body: JSON.stringify({ ...basePayload, collision_mode: 'check' }),
     });
-    const data = await resp.json().catch(() => ({}));
+    let data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.status === 'collision') {
+      setGlobalLoading(false);
+      const resolution = await promptCardBuilderExportCollision(data.collisions || []);
+      if (!resolution) return;
+      setGlobalLoading(true, `Exporting ${projectIds.length} card(s)...`);
+      resp = await fetch('/api/card-builder/export-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...basePayload,
+          collision_mode: resolution.mode,
+          custom_names: resolution.custom_names || {},
+        }),
+      });
+      data = await resp.json().catch(() => ({}));
+    }
     if (!resp.ok) return showToast(data.detail || 'Error exporting cards');
     const backsNote = data.back_count ? ` + ${data.back_count} back face(s) to ${data.backs_dir}` : '';
     showToast(`Exported ${data.exported_count || projectIds.length} card(s) to ${data.dest_dir}${backsNote}`);
@@ -5769,16 +5842,34 @@ function bindProjectPanels() {
     searchPickerModal.classList.add('open');
   }
 
+  document.getElementById('cb-search-adv-toggle')?.addEventListener('click', () => {
+    const row = document.getElementById('cb-search-adv-row');
+    if (row) row.style.display = row.style.display === 'none' ? 'flex' : 'none';
+  });
+
   async function runBoardCardSearch() {
     const q = document.getElementById('cb-search-input').value.trim();
-    if (!q) return;
+    const setCode = document.getElementById('cb-search-set')?.value.trim() || '';
+    const collectorNumber = document.getElementById('cb-search-cn')?.value.trim() || '';
+    const rarity = document.getElementById('cb-search-rarity')?.value.trim() || '';
+    const cardType = document.getElementById('cb-search-type')?.value.trim() || '';
     const tokens = !!document.getElementById('cb-search-tokens')?.checked;
-    setGlobalLoading(true, `Searching ${tokens ? 'tokens ' : ''}${q}...`);
+    if (!q && !setCode && !collectorNumber && !rarity && !cardType) return;
+
+    setGlobalLoading(true, `Searching ${q || cardType || setCode || 'cards'}...`);
     try {
       const resp = await fetch('/api/card-builder/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, tokens, root_dir: getActiveRootDir() }),
+        body: JSON.stringify({
+          query: q,
+          tokens,
+          set_code: setCode,
+          collector_number: collectorNumber,
+          rarity,
+          card_type: cardType,
+          root_dir: getActiveRootDir(),
+        }),
       });
       const data = await resp.json();
       if (!resp.ok) return showToast(data.detail || 'Card not found');
@@ -5801,8 +5892,10 @@ function bindProjectPanels() {
   }
 
   document.getElementById('cb-search-btn').addEventListener('click', runBoardCardSearch);
-  document.getElementById('cb-search-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') runBoardCardSearch();
+  ['cb-search-input', 'cb-search-set', 'cb-search-cn'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') runBoardCardSearch();
+    });
   });
 
   function parseMtgoLines(text) {
@@ -5929,6 +6022,101 @@ function bindProjectPanels() {
     return [];
   }
 
+
+  // --- Bulk / Direct Full-Card .png Import ---
+  const fullPngBtn = document.getElementById('cb-import-full-png-btn');
+  const fullPngInput = document.getElementById('cb-import-full-png-input');
+  fullPngBtn?.addEventListener('click', () => fullPngInput?.click());
+  fullPngInput?.addEventListener('change', async () => {
+    const files = Array.from(fullPngInput.files || []).filter((f) => /\.png$/i.test(f.name) || f.type === 'image/png');
+    fullPngInput.value = '';
+    if (!files.length) return;
+    const rootDir = getActiveRootDir();
+    if (!rootDir) return showToast('Create or load a project on Home first.');
+
+    const cb = ensureCardBuilderState();
+    const existingNames = new Set((cb.cards || []).map((c) => String(c.name || '').trim().toLowerCase()));
+    setGlobalLoading(true, `Importing ${files.length} full-card PNG(s)...`);
+    let imported = 0;
+    try {
+      for (const file of files) {
+        const relPath = await uploadArtFile(file);
+        const rawBase = file.name.replace(/\.[^.]+$/, '').trim() || `Card_${Date.now()}`;
+        let cardName = rawBase;
+        let suffix = 2;
+        while (existingNames.has(cardName.toLowerCase())) {
+          cardName = `${rawBase}_${suffix}`;
+          suffix += 1;
+        }
+        existingNames.add(cardName.toLowerCase());
+
+        const resp = await fetch('/api/card-builder/create-blank', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ root_dir: rootDir, name: cardName }),
+        });
+        if (!resp.ok) continue;
+        const { project } = await resp.json();
+        const pid = project.project_id;
+        const card = {
+          id: pid,
+          project_id: pid,
+          name: project.name || cardName,
+          official_name: '',
+          original_name: '',
+          mana_cost: '',
+          type_line: '',
+          oracle_text: '',
+          flavor_text: '',
+          power: '',
+          toughness: '',
+          artist: '',
+          set: '',
+          rarity: 'common',
+          count: 1,
+          art_crop_url: relPath,
+          custom_art_data: '',
+          art_over_top: false,
+          hide_card_text: true,
+          _auto_pt_unhide: false,
+          _manual_pt_show: false,
+          layout: { ...DEFAULT_LAYOUT, art: { x: 0, y: 0, w: 750, h: 1050, scale: 1.0, offset_x: 0, offset_y: 0 } },
+          hidden_layers: {
+            background: true,
+            pinlines: true,
+            title_box: true,
+            type_box: true,
+            textbox: true,
+            name_box: true,
+            nickname_box: true,
+            crown: true,
+            border: true,
+            pt_box: true,
+          },
+        };
+        const face0 = project.faces?.[0];
+        if (face0) {
+          face0.art_layer = { ...(face0.art_layer || {}), url: relPath, bounds: { x: 0, y: 0, w: 750, h: 1050 } };
+          syncProjectFaceFromCard(card, face0);
+          await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ root_dir: rootDir, project }),
+          }).catch(() => {});
+        }
+        cb.cards.unshift(card);
+        imported += 1;
+      }
+      renderLists();
+      await persistState(false);
+      showToast(`Imported ${imported} full-card PNG(s) with hidden template layers.`);
+    } catch (err) {
+      showToast(err.message || 'Error importing PNGs');
+    } finally {
+      setGlobalLoading(false);
+    }
+  });
+
   const txtInput = document.getElementById('cb-import-txt-input');
   const txtBtn = document.getElementById('cb-import-txt-btn');
   txtBtn.addEventListener('click', () => txtInput.click());
@@ -5940,10 +6128,47 @@ function bindProjectPanels() {
     const entries = parseMtgoLines(content);
     if (!entries.length) return showToast('The .txt file contains no valid cards.');
 
-    ensureCardBuilderState().txt_manifest = {
+    // Incremental merge: preserve all existing cards (edits & custom art) and only add new ones.
+    const existingNorms = new Set();
+    for (const c of getCards()) {
+      [c.name, c.official_name, c.original_name].forEach((n) => {
+        const norm = normalizeCardName(n);
+        if (norm) existingNorms.add(norm);
+        if (n && String(n).includes('//')) {
+          const frontNorm = normalizeCardName(String(n).split('//')[0]);
+          if (frontNorm) existingNorms.add(frontNorm);
+        }
+      });
+      if (Array.isArray(c.face_names)) {
+        c.face_names.forEach((fn) => {
+          const norm = normalizeCardName(fn);
+          if (norm) existingNorms.add(norm);
+        });
+      }
+    }
+
+    const newEntries = entries.filter((e) => !existingNorms.has(normalizeCardName(e.name)));
+    const skippedCount = entries.length - newEntries.length;
+
+    const cbState = ensureCardBuilderState();
+    const prevManifestEntries = Array.isArray(cbState.txt_manifest?.entries) ? cbState.txt_manifest.entries : [];
+    const mergedManifestMap = new Map();
+    prevManifestEntries.forEach((e) => mergedManifestMap.set(normalizeCardName(e.name), e));
+    entries.forEach((e) => {
+      const k = normalizeCardName(e.name);
+      if (!mergedManifestMap.has(k)) {
+        mergedManifestMap.set(k, { name: e.name, count: e.count, ...(e.set ? { set: e.set } : {}) });
+      }
+    });
+    cbState.txt_manifest = {
       filename: file.name,
-      entries: entries.map((e) => ({ name: e.name, count: e.count, ...(e.set ? { set: e.set } : {}) })),
+      entries: Array.from(mergedManifestMap.values()),
     };
+
+    if (!newEntries.length) {
+      await persistState(false);
+      return showToast(`No new cards to add (${skippedCount} existing card(s) preserved).`);
+    }
 
     const modal = document.getElementById('cb-import-progress-modal');
     const txtEl = document.getElementById('cb-import-progress-text');
@@ -5953,26 +6178,26 @@ function bindProjectPanels() {
     txtBtn.disabled = true;
     modal.classList.add('open');
     barEl.style.width = '0%';
-    subEl.textContent = `0 / ${entries.length}`;
+    subEl.textContent = `0 / ${newEntries.length}`;
 
     let imported = 0;
 
     try {
-      txtEl.textContent = `Resolving ${entries.length} cards in batch...`;
-      await prefetchDecklistBatch(entries);
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
+      txtEl.textContent = `Resolving ${newEntries.length} new card(s) in batch...`;
+      await prefetchDecklistBatch(newEntries);
+      for (let i = 0; i < newEntries.length; i++) {
+        const entry = newEntries[i];
         txtEl.textContent = `Downloading: ${entry.name}...`;
         try {
           if ((await importDecklistEntry(entry)).length) imported++;
         } catch {}
-        const pct = Math.round(((i + 1) / entries.length) * 100);
+        const pct = Math.round(((i + 1) / newEntries.length) * 100);
         barEl.style.width = `${pct}%`;
-        subEl.textContent = `${i + 1} / ${entries.length} (${pct}%)`;
+        subEl.textContent = `${i + 1} / ${newEntries.length} (${pct}%)`;
       }
       renderLists();
       await persistState(false);
-      showToast(`Imported ${imported} of ${entries.length} cards`);
+      showToast(`Added ${imported} new card(s)${skippedCount ? ` (${skippedCount} existing preserved)` : ''}`);
     } finally {
       txtBtn.disabled = false;
       modal.classList.remove('open');

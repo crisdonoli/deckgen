@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, Response
 
 from config import DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, RENDER_CACHE_DIR
 from core.pdf_build import IMAGE_EXTS, build_pdf, image_to_standard_pdf
-from core.workspace import check_dir_collision, ensure_workspace_subdirs, load_project_from_dir, resolve_collision_target
+from core.workspace import check_dir_collision, ensure_workspace_subdirs, load_project_from_dir, resolve_collision_target, resolve_project_path, to_project_rel_path
 from services.card_project import ScryfallError, register_card_project, resolve_card
 from services.deck_service import build_card_project, build_deck_sheets, card_copy_counts, dfc_back_pairs
 
@@ -108,8 +108,9 @@ async def api_deck_import_cards(payload: Dict[str, Any] = Body(...)):
 
 @router.post("/preview")
 async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
-    source_dir = (payload.get("source_folder") or "").strip()
+    raw_source = (payload.get("source_folder") or "").strip()
     root_dir = (payload.get("root_dir") or "").strip()
+    source_dir = resolve_project_path(root_dir, raw_source, allow_dir=True) or raw_source
     if not source_dir and root_dir:
         cand = os.path.join(root_dir, "cards", "fronts")
         if os.path.isdir(cand):
@@ -162,6 +163,7 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
                 back_offset_mm=back_offset_mm,
                 bleed_mm=bleed_mm,
                 card_counts=card_counts,
+                root_dir=root_dir,
             ),
         )
     except Exception as exc:
@@ -179,11 +181,12 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
 @router.post("/generate")
 async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     root_dir = (payload.get("root_dir") or "").strip()
-    source_dir = (payload.get("source_folder") or "").strip()
+    raw_source = (payload.get("source_folder") or "").strip()
     if not root_dir or not os.path.isdir(root_dir):
         raise HTTPException(status_code=400, detail="Debe haber un proyecto activo (root_dir).")
 
     paths = ensure_workspace_subdirs(root_dir)
+    source_dir = resolve_project_path(root_dir, raw_source, allow_dir=True) or raw_source
     if not source_dir:
         source_dir = paths["fronts"]
     if not os.path.isdir(source_dir):
@@ -246,6 +249,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
                 back_offset_mm=back_offset_mm,
                 bleed_mm=bleed_mm,
                 card_counts=card_counts,
+                root_dir=root_dir,
                 progress_cb=_set_progress,
             ),
         )
@@ -355,102 +359,160 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
     }
 
 
-def _draw_calibration_sheet(paper_w_mm, paper_h_mm, dpi, marker):
+def _draw_calibration_sheet(paper: str, landscape: bool, card_spacing: float, dpi: int, marker: str, is_back: bool = False):
     from PIL import Image, ImageDraw, ImageFont
-    W = round(paper_w_mm * dpi / 25.4)
-    H = round(paper_h_mm * dpi / 25.4)
+    from core.sheets import sheet_geometry
+
+    cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
+        paper, landscape, dpi, card_spacing
+    )
+    W, H = paper_px
+    paper_w_mm, paper_h_mm = PAPER_SIZES[paper]
+    if landscape:
+        paper_w_mm, paper_h_mm = paper_h_mm, paper_w_mm
 
     def mm(v):
         return round(v * dpi / 25.4)
 
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
-    border = mm(10)
-    d.rectangle([border, border, W - border, H - border], outline=(60, 60, 60), width=max(1, mm(0.3)))
-    font_size = max(10, mm(2.4))
-    font = None
+
+    font_sm_size = max(9, mm(2.1))
+    font_md_size = max(12, mm(2.8))
+    font_sm = font_md = None
     for font_name in ("DejaVuSans.ttf", "arial.ttf", "segoeui.ttf"):
         try:
-            font = ImageFont.truetype(font_name, font_size)
+            font_sm = ImageFont.truetype(font_name, font_sm_size)
+            font_md = ImageFont.truetype(font_name, font_md_size)
             break
         except Exception:
             continue
-    if font is None:
-        font = ImageFont.load_default(size=font_size)
-    # Ruler along the top edge (X axis, mm from the left border)
-    for x_mm in range(0, int(paper_w_mm) + 1):
+    if font_sm is None:
+        font_sm = ImageFont.load_default(size=font_sm_size)
+        font_md = ImageFont.load_default(size=font_md_size)
+
+    # 1. Card grid slots (mirrored horizontally on back for duplex flip)
+    pitch_x = card_px[0] + gap_px
+    pitch_y = card_px[1] + gap_px
+    grid_color = (90, 120, 170) if not is_back else (170, 90, 90)
+    line_w = max(1, mm(0.25))
+    for r in range(rows):
+        for c in range(cols):
+            xf = margin_x + c * pitch_x
+            yf = margin_y + r * pitch_y
+            x = (W - xf - card_px[0]) if is_back else xf
+            y = yf
+            d.rectangle([x, y, x + card_px[0], y + card_px[1]], outline=grid_color, width=line_w)
+            slot_num = r * cols + c + 1
+            d.text((x + mm(2), y + mm(2)), f"#{slot_num}", fill=grid_color, font=font_sm)
+            # Corner registration marker ('+' on front, 'o' on back)
+            m_rad = mm(1.2)
+            for cx_c, cy_c in ((x, y), (x + card_px[0], y), (x, y + card_px[1]), (x + card_px[0], y + card_px[1])):
+                if marker == "+":
+                    d.line([cx_c - m_rad, cy_c, cx_c + m_rad, cy_c], fill=grid_color, width=1)
+                    d.line([cx_c, cy_c - m_rad, cx_c, cy_c + m_rad], fill=grid_color, width=1)
+                else:
+                    d.ellipse([cx_c - m_rad, cy_c - m_rad, cx_c + m_rad, cy_c + m_rad], outline=grid_color, width=1)
+
+    # 2. Outer border & edge millimeter rulers
+    border = mm(8)
+    d.rectangle([border, border, W - border, H - border], outline=(160, 160, 160), width=1)
+    for x_mm in range(0, int(paper_w_mm - 16) + 1):
         x = border + mm(x_mm)
         if x > W - border:
             break
         if x_mm % 10 == 0:
-            d.line([x, border, x, border + mm(4)], fill=(40, 40, 40), width=1)
-            d.text((x - mm(3), border + mm(5)), str(x_mm), fill=(40, 40, 40), font=font)
+            d.line([x, border, x, border + mm(3.5)], fill=(80, 80, 80), width=1)
+            if x_mm > 0:
+                d.text((x - mm(2), border + mm(4)), str(x_mm), fill=(80, 80, 80), font=font_sm)
         elif x_mm % 5 == 0:
-            d.line([x, border, x, border + mm(3)], fill=(150, 150, 150), width=1)
+            d.line([x, border, x, border + mm(2.5)], fill=(150, 150, 150), width=1)
         else:
-            d.line([x, border, x, border + mm(2)], fill=(150, 150, 150), width=1)
-    # Ruler along the left edge (Y axis, mm from the top border)
-    for y_mm in range(0, int(paper_h_mm) + 1):
+            d.line([x, border, x, border + mm(1.5)], fill=(190, 190, 190), width=1)
+
+    for y_mm in range(0, int(paper_h_mm - 16) + 1):
         y = border + mm(y_mm)
         if y > H - border:
             break
         if y_mm % 10 == 0:
-            d.line([border, y, border + mm(4), y], fill=(40, 40, 40), width=1)
-            d.text((border - mm(9), y - mm(2)), str(y_mm), fill=(40, 40, 40), font=font)
+            d.line([border, y, border + mm(3.5), y], fill=(80, 80, 80), width=1)
+            if y_mm > 0:
+                d.text((border + mm(4.2), y - mm(1.5)), str(y_mm), fill=(80, 80, 80), font=font_sm)
         elif y_mm % 5 == 0:
-            d.line([border, y, border + mm(3), y], fill=(150, 150, 150), width=1)
+            d.line([border, y, border + mm(2.5), y], fill=(150, 150, 150), width=1)
         else:
-            d.line([border, y, border + mm(2), y], fill=(150, 150, 150), width=1)
-    # Registration grid every 20mm: '+' on the front sheet, 'o' on the back sheet
-    step = 20
-    s = mm(1.3)
-    for x_mm in range(step, int(paper_w_mm), step):
-        for y_mm in range(step, int(paper_h_mm), step):
-            x = border + mm(x_mm)
-            y = border + mm(y_mm)
-            if x > W - border or y > H - border:
-                continue
-            if marker == '+':
-                d.line([x - s, y, x + s, y], fill=(170, 170, 170), width=1)
-                d.line([x, y - s, x, y + s], fill=(170, 170, 170), width=1)
-            else:
-                d.ellipse([x - s, y - s, x + s, y + s], outline=(170, 170, 170), width=1)
-    # Central crosshair + concentric target rings + 5mm ticks
+            d.line([border, y, border + mm(1.5), y], fill=(190, 190, 190), width=1)
+
+    # 3. Central Origin (0,0) + Millimeter Rulers + Positive/Negative Axis Indicators
     cx, cy = W // 2, H // 2
-    d.line([border, cy, W - border, cy], fill=(200, 200, 200), width=1)
-    d.line([cx, border, cx, H - border], fill=(200, 200, 200), width=1)
+    axis_color = (30, 30, 30)
+    d.line([border, cy, W - border, cy], fill=(140, 140, 140), width=1)
+    d.line([cx, border, cx, H - border], fill=(140, 140, 140), width=1)
+
+    # Concentric rings around (0,0)
     for r_mm in (5, 10, 15, 20):
-        d.ellipse([cx - mm(r_mm), cy - mm(r_mm), cx + mm(r_mm), cy + mm(r_mm)], outline=(120, 120, 120), width=1)
-    for t in range(-40, 41, 5):
-        if t == 0:
+        d.ellipse([cx - mm(r_mm), cy - mm(r_mm), cx + mm(r_mm), cy + mm(r_mm)], outline=(180, 180, 180), width=1)
+
+    # Fine 1mm ticks from -40mm to +40mm on both axes
+    for t_mm in range(-40, 41):
+        if t_mm == 0:
             continue
-        d.line([cx + mm(t), cy - mm(1.5), cx + mm(t), cy + mm(1.5)], fill=(150, 150, 150), width=1)
-        d.line([cx - mm(1.5), cy + mm(t), cx + mm(1.5), cy + mm(t)], fill=(150, 150, 150), width=1)
-    d.ellipse([cx - mm(0.6), cy - mm(0.6), cx + mm(0.6), cy + mm(0.6)], fill=(200, 0, 0))
+        tick_h = mm(3.0) if t_mm % 10 == 0 else (mm(2.0) if t_mm % 5 == 0 else mm(1.0))
+        tick_col = axis_color if t_mm % 10 == 0 else (120, 120, 120)
+        # X-axis tick
+        tx = cx + mm(t_mm)
+        d.line([tx, cy - tick_h, tx, cy + tick_h], fill=tick_col, width=1)
+        if t_mm % 10 == 0:
+            lbl = f"+{t_mm}" if t_mm > 0 else str(t_mm)
+            d.text((tx - mm(2.5), cy + mm(3.5)), lbl, fill=axis_color, font=font_sm)
+        # Y-axis tick
+        ty = cy + mm(t_mm)
+        d.line([cx - tick_h, ty, cx + tick_h, ty], fill=tick_col, width=1)
+        if t_mm % 10 == 0:
+            lbl = f"+{t_mm}" if t_mm > 0 else str(t_mm)
+            d.text((cx + mm(3.5), ty - mm(1.5)), lbl, fill=axis_color, font=font_sm)
+
+    # Origin (0,0) marker & label
+    if marker == "+":
+        s = mm(2.0)
+        d.line([cx - s, cy, cx + s, cy], fill=(220, 0, 0), width=max(1, mm(0.35)))
+        d.line([cx, cy - s, cx, cy + s], fill=(220, 0, 0), width=max(1, mm(0.35)))
+    else:
+        s = mm(2.0)
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=(220, 0, 0), width=max(1, mm(0.35)))
+    d.text((cx + mm(2.5), cy - mm(5.5)), "(0,0)", fill=(200, 0, 0), font=font_md)
+
+    # Explicit + / - axis direction labels
+    d.text((W - border - mm(22), cy - mm(6)), "+X -> (Right)", fill=(200, 0, 0), font=font_md)
+    d.text((border + mm(4), cy - mm(6)), "<- -X (Left)", fill=(200, 0, 0), font=font_md)
+    d.text((cx + mm(3), H - border - mm(8)), "+Y v (Down)", fill=(200, 0, 0), font=font_md)
+    d.text((cx + mm(3), border + mm(4)), "^ -Y (Up)", fill=(200, 0, 0), font=font_md)
+
+    face_label = "BACK (Print on reverse - Back Offset Shift: +X Right / -X Left, +Y Down / -Y Up)" if is_back else "FRONT (Test Print Calibration Grid + mm Ruler)"
+    d.text((border + mm(4), border + mm(10)), face_label, fill=(30, 30, 30), font=font_md)
     return img
 
 
 @router.get("/calibration-sheet")
-async def api_deck_calibration_sheet(paper: str = "a4", landscape: bool = False, dpi: int = 300):
-    """Two-page duplex calibration PDF: identical rulers/marks on both faces, the back mirrored.
-
-    Print it duplex (flip on the long edge), hold the sheet against a light and compare the
-    '+' marks of the front with the 'o' marks of the back; the mm the back is shifted is the
-    offset to type into Back offset X/Y below.
-    """
-    from PIL import ImageOps
+async def api_deck_calibration_sheet(
+    paper: str = "a4",
+    landscape: bool = False,
+    card_spacing: float = 0.0,
+    dpi: int = 300,
+):
+    """Two-page duplex calibration PDF: card grid + millimeter ruler + (0,0) and +/- axis guides."""
     paper = paper if paper in PAPER_SIZES else "a4"
-    pw, ph = PAPER_SIZES[paper]
-    if landscape:
-        pw, ph = ph, pw
     dpi = max(150, min(600, int(dpi or 300)))
-    front = _draw_calibration_sheet(pw, ph, dpi, '+')
-    back = ImageOps.mirror(_draw_calibration_sheet(pw, ph, dpi, 'o'))
+    front = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "+", is_back=False)
+    back = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "o", is_back=True)
     buf = io.BytesIO()
     front.save(buf, format="PDF", resolution=dpi, save_all=True, append_images=[back])
     buf.seek(0)
-    return Response(content=buf.getvalue(), media_type="application/pdf",
-                    headers={"Content-Disposition": 'attachment; filename="duplex-calibration-sheet.pdf"'})
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="duplex-calibration-sheet.pdf"'},
+    )
 
 
 @router.post("/clear-cache")
@@ -490,7 +552,7 @@ async def api_deck_upload_back(
     else:
         raise HTTPException(status_code=400, detail="Back file must be PDF or PNG/JPG image.")
 
-    return {"status": "ok", "path": final_pdf, "filename": os.path.basename(final_pdf)}
+    return {"status": "ok", "path": final_pdf, "rel_path": to_project_rel_path(root_dir, final_pdf), "filename": os.path.basename(final_pdf)}
 
 
 @router.get("/project-cards")
@@ -524,6 +586,7 @@ async def api_deck_project_cards(root_dir: str = Query(...), source_folder: str 
                 "name": os.path.splitext(fname)[0],
                 "filename": fname,
                 "path": fpath,
+                "rel_path": to_project_rel_path(root_dir, fpath),
                 "folder": folder_label,
                 "thumb_url": f"/api/deck/card-thumb?path={urllib.parse.quote(fpath)}",
             })

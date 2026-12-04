@@ -7,7 +7,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image
 
-from config import CARD_H_MM, CARD_W_MM, DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, PREVIEW_DPI
+from config import CARD_H_MM, CARD_W_MM, DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, PREVIEW_DPI, get_default_back_path
+from core.workspace import resolve_project_path
 from core.pdf_build import IMAGE_EXTS, build_pdf, convert_images_folder_to_pdfs, image_to_standard_pdf
 from core.pdf_render import render_card_file_to_image
 from core.sheets import back_offset_px, draw_cut_lines_on_canvas, generate_base_sheets, generate_sheets, sheet_geometry
@@ -196,6 +197,7 @@ def build_deck_sheets(
     back_offset_mm: Optional[Tuple[float, float]] = None,
     bleed_mm: float = 0.0,
     card_counts: Optional[Dict[str, int]] = None,
+    root_dir: Optional[str] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
 ) -> Tuple[List[Image.Image], Dict[str, Any]]:
     if paper not in PAPER_SIZES:
@@ -232,6 +234,10 @@ def build_deck_sheets(
                 dfc_back_for[front_stem] = by_stem[back_stem]
         dfc_back_files = set(dfc_back_for.values())
         front_pdfs = [f for f in front_pdfs if f not in dfc_back_files]
+    if not paired_backs_dir and root_dir:
+        cand_backs = os.path.join(root_dir, "cards", "backs")
+        if os.path.isdir(cand_backs):
+            paired_backs_dir = cand_backs
     # Card Builder exports the back face of a double-faced card to cards/backs/<front stem>.pdf,
     # so a same-named file there is that front's back (after custom backs, before the generic one).
     def _paired_back(stem: str) -> Optional[str]:
@@ -261,8 +267,40 @@ def build_deck_sheets(
             expanded_fronts.extend([f] * copies)
         front_pdfs = expanded_fronts
 
-    g_back = generic_back_path if (generic_back_path and os.path.isfile(generic_back_path)) else find_generic_back_file(source_dir)
+    state_cb_default_back = None
+    state_cb_card_backs: Dict[str, str] = {}
+    state_dg_generic_back = None
+    state_dg_custom_backs: Dict[str, str] = {}
+    if root_dir:
+        state_path = os.path.join(root_dir, "state.json")
+        if os.path.isfile(state_path):
+            try:
+                with open(state_path, "r", encoding="utf-8") as sf:
+                    raw_state = json.load(sf)
+                cb_sec = raw_state.get("card_builder") or {}
+                state_cb_default_back = cb_sec.get("default_back")
+                for c_item in cb_sec.get("cards") or []:
+                    if isinstance(c_item, dict) and c_item.get("custom_back"):
+                        c_stem = safe_card_filename(str(c_item.get("name") or c_item.get("project_id") or c_item.get("id") or ""))
+                        if c_stem:
+                            state_cb_card_backs[c_stem] = str(c_item["custom_back"])
+                dg_sec = raw_state.get("deck_generator") or {}
+                state_dg_generic_back = dg_sec.get("generic_back")
+                if isinstance(dg_sec.get("custom_backs"), dict):
+                    state_dg_custom_backs = dict(dg_sec["custom_backs"])
+            except (OSError, ValueError):
+                pass
 
+    merged_custom_map = {**state_dg_custom_backs, **custom_map}
+    g_back = (
+        resolve_project_path(root_dir, generic_back_path)
+        or resolve_project_path(root_dir, state_dg_generic_back)
+        or resolve_project_path(root_dir, state_cb_default_back)
+        or find_generic_back_file(source_dir)
+        or get_default_back_path()
+    )
+
+    slot_back_kinds: List[str] = []
     if face == "fronts":
         files_list = front_pdfs if front_pdfs else ([None] * sheet_capacity if preview else [])
         if not files_list:
@@ -273,15 +311,31 @@ def build_deck_sheets(
             for f in front_pdfs:
                 base = os.path.basename(f)
                 stem = os.path.splitext(base)[0]
-                cb = custom_map.get(base) or custom_map.get(stem) or dfc_back_for.get(stem) or paired_back_for.get(stem)
-                if cb and os.path.isfile(cb):
-                    files_list.append(cb)
-                elif g_back:
+                explicit_cb = merged_custom_map.get(base) or merged_custom_map.get(stem)
+                if explicit_cb == "__default__":
                     files_list.append(g_back)
-                else:
-                    files_list.append(None)
+                    slot_back_kinds.append("default")
+                    continue
+                resolved_cb = resolve_project_path(root_dir, explicit_cb) if explicit_cb else None
+                if resolved_cb:
+                    files_list.append(resolved_cb)
+                    slot_back_kinds.append("custom")
+                    continue
+                cb_card_back = resolve_project_path(root_dir, state_cb_card_backs.get(stem))
+                if cb_card_back:
+                    files_list.append(cb_card_back)
+                    slot_back_kinds.append("custom")
+                    continue
+                dfc_cand = dfc_back_for.get(stem) or paired_back_for.get(stem)
+                if dfc_cand and os.path.isfile(dfc_cand):
+                    files_list.append(dfc_cand)
+                    slot_back_kinds.append("transform" if stem in dfc_back_for else "paired")
+                    continue
+                files_list.append(g_back)
+                slot_back_kinds.append("default")
         elif g_back:
             files_list = [g_back] * sheet_capacity
+            slot_back_kinds = ["default"] * sheet_capacity
         else:
             files_list = [None] * sheet_capacity if preview else []
             if not files_list:
@@ -382,9 +436,14 @@ def build_deck_sheets(
             x += off_x
             yf += off_y
         abs_idx = start_idx + idx
+        front_base = os.path.basename(front_pdfs[abs_idx]) if abs_idx < len(front_pdfs) else slot_keys[abs_idx]
+        front_stem = os.path.splitext(front_base)[0]
         slots_meta.append({
             "index": abs_idx,
             "scale_key": slot_keys[abs_idx],
+            "back_key": front_base,
+            "back_kind": slot_back_kinds[abs_idx] if (face == "backs" and abs_idx < len(slot_back_kinds)) else None,
+            "has_dfc_back": bool(front_stem in dfc_back_for or front_stem in paired_back_for),
             "dfc": _slot_dfc(abs_idx),
             "name": os.path.basename(slice_files[idx]) if slice_files[idx] else f"Slot {abs_idx + 1}",
             "x_pct": round(x / pw, 5),

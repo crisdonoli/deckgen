@@ -8,9 +8,82 @@ import sys
 import tempfile
 from typing import Any, Dict, Optional
 
-from config import DEFAULT_FRAME_PROFILE
+import urllib.parse
+from config import ASSETS_DIR, DEFAULT_FRAME_PROFILE
 
 STATE_FILENAME = "state.json"
+
+
+def to_project_rel_path(root_dir: Optional[str], ref: Optional[str]) -> str:
+    """Normalize any path inside root_dir to a POSIX relative path from root_dir."""
+    raw = str(ref or "").strip()
+    if not raw or not root_dir:
+        return raw
+    if raw.startswith(("http://", "https://", "data:", "blob:", "/assets/", "/static/")):
+        return raw
+    if raw.startswith("/api/card-builder/art-file"):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query)
+        rel = (qs.get("rel") or [""])[0].replace("\\", "/").lstrip("/")
+        if rel:
+            return rel
+    abs_root = os.path.abspath(root_dir)
+    norm = raw.replace("\\", "/")
+    if os.path.isabs(raw):
+        abs_ref = os.path.abspath(raw)
+        try:
+            if os.path.commonpath([abs_root, abs_ref]) == abs_root:
+                rel = os.path.relpath(abs_ref, abs_root).replace("\\", "/")
+                return "" if rel == "." else rel
+        except ValueError:
+            pass
+        return raw
+    return norm.lstrip("/")
+
+
+def resolve_project_path(root_dir: Optional[str], ref: Optional[str], allow_dir: bool = False) -> Optional[str]:
+    """Resolve a project-relative path, /assets/... URL, /api/card-builder/art-file URL, or absolute path."""
+    raw = str(ref or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("/assets/"):
+        rel = urllib.parse.unquote(raw[len("/assets/"):]).lstrip("/")
+        cand = os.path.abspath(os.path.join(ASSETS_DIR, rel))
+        if (os.path.isdir(cand) if allow_dir else os.path.isfile(cand)):
+            return cand
+        return None
+    if raw.startswith("/api/card-builder/art-file"):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query)
+        q_root = (qs.get("root_dir") or [root_dir or ""])[0]
+        q_rel = (qs.get("rel") or [""])[0].replace("\\", "/").lstrip("/")
+        if q_root and q_rel:
+            abs_root = os.path.abspath(q_root)
+            cand = os.path.abspath(os.path.join(abs_root, q_rel))
+            try:
+                if os.path.commonpath([abs_root, cand]) == abs_root:
+                    if (os.path.isdir(cand) if allow_dir else os.path.isfile(cand)):
+                        return cand
+            except ValueError:
+                pass
+        return None
+    if raw.startswith(("http://", "https://", "data:", "blob:", "/api/", "/static/")):
+        return None
+    if root_dir:
+        abs_root = os.path.abspath(root_dir)
+        norm = raw.replace("\\", "/").lstrip("/")
+        if norm and not os.path.isabs(raw):
+            cand = os.path.abspath(os.path.join(abs_root, norm))
+            try:
+                if os.path.commonpath([abs_root, cand]) == abs_root:
+                    if (os.path.isdir(cand) if allow_dir else os.path.isfile(cand)):
+                        return cand
+            except ValueError:
+                pass
+    if os.path.isabs(raw):
+        cand = os.path.abspath(raw)
+        if (os.path.isdir(cand) if allow_dir else os.path.isfile(cand)):
+            return cand
+    return None
+
 
 DEFAULT_DECK_GEN_CONFIG = {
     "source_folder": "",
@@ -126,11 +199,34 @@ def normalize_loaded_state(raw: Dict[str, Any], fallback_root: Optional[str] = N
         for k, v in DEFAULT_DECK_GEN_CONFIG.items():
             if k in dg and dg[k] is not None:
                 base["deck_generator"][k] = dg[k]
+        abs_root = base["root_dir"]
+        if base["deck_generator"].get("source_folder"):
+            base["deck_generator"]["source_folder"] = to_project_rel_path(abs_root, base["deck_generator"]["source_folder"])
+        if base["deck_generator"].get("generic_back"):
+            base["deck_generator"]["generic_back"] = to_project_rel_path(abs_root, base["deck_generator"]["generic_back"])
+        if isinstance(base["deck_generator"].get("custom_backs"), dict):
+            base["deck_generator"]["custom_backs"] = {
+                str(k): ("__default__" if v == "__default__" else to_project_rel_path(abs_root, v))
+                for k, v in base["deck_generator"]["custom_backs"].items()
+                if v
+            }
         scales = base["deck_generator"].get("card_scales")
         if isinstance(scales, dict) and scales:
             from services.deck_service import migrate_index_card_scales
-            source = base["deck_generator"].get("source_folder") or os.path.join(base["root_dir"], "cards", "fronts")
+            raw_source = base["deck_generator"].get("source_folder") or ""
+            source = resolve_project_path(abs_root, raw_source, allow_dir=True) or os.path.join(abs_root, "cards", "fronts")
             base["deck_generator"]["card_scales"] = migrate_index_card_scales(scales, source)
+
+    # Normalize card_builder relative paths inside root_dir
+    abs_root = base["root_dir"]
+    if base["card_builder"].get("default_back"):
+        base["card_builder"]["default_back"] = to_project_rel_path(abs_root, base["card_builder"]["default_back"])
+    for card in base["card_builder"].get("cards") or []:
+        if isinstance(card, dict):
+            if card.get("custom_back"):
+                card["custom_back"] = to_project_rel_path(abs_root, card["custom_back"])
+            if card.get("art_crop_url"):
+                card["art_crop_url"] = to_project_rel_path(abs_root, card["art_crop_url"])
 
     return base
 

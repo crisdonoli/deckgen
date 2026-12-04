@@ -557,27 +557,58 @@ def _search_payload(query, page, cards, has_more, total_cards) -> dict:
 @router.post("/search")
 async def api_cb_search(payload: Dict[str, Any] = Body(...)):
     query = (payload.get("query") or "").strip()
-    if not query:
-        return JSONResponse(status_code=400, content={"error": "empty_query"})
-    page = int(payload.get("page") or 1)
-    page_size = int(payload.get("page_size") or 20)
-    unique = payload.get("unique") if payload.get("unique") in ("cards", "prints") else "cards"
+    set_code = (payload.get("set_code") or payload.get("set") or "").strip().lower()
+    collector_number = (payload.get("collector_number") or payload.get("cn") or "").strip()
+    rarity = (payload.get("rarity") or "").strip().lower()
+    card_type = (payload.get("card_type") or payload.get("layout") or "").strip().lower()
     tokens = bool(payload.get("tokens"))
     exact_match = bool(payload.get("exact_match"))
 
-    basic_name = None if tokens else normalize_basic_land_name(query)
-    if tokens:
-        # Scryfall's /cards/search hides tokens unless the query targets them explicitly.
-        scryfall_query = f"({query}) t:token"
-    elif basic_name:
-        # Basic land names (including plurals/typos like "plains", "plain", "swaps", "mountains")
-        # must resolve exclusively to true Basic Lands rather than substring/fuzzy matches.
-        scryfall_query = f'!"{basic_name}" t:basic'
-    elif exact_match:
-        safe_q = query.replace('"', '')
-        scryfall_query = f'!"{safe_q}"'
+    if not any([query, set_code, collector_number, rarity, card_type]):
+        return JSONResponse(status_code=400, content={"error": "empty_query"})
+
+    page = int(payload.get("page") or 1)
+    page_size = int(payload.get("page_size") or 40)
+    explicit_unique = payload.get("unique")
+    if explicit_unique in ("cards", "prints"):
+        unique = explicit_unique
+    elif set_code or collector_number:
+        unique = "prints"
     else:
-        scryfall_query = query
+        unique = "cards"
+
+    has_operators = ":" in query
+    basic_name = None if (tokens or card_type or set_code or collector_number or has_operators or not query) else normalize_basic_land_name(query)
+
+    parts = []
+    if query:
+        if basic_name:
+            parts.append(f'!"{basic_name}" t:basic')
+        elif exact_match and not has_operators:
+            safe_q = query.replace('"', '')
+            parts.append(f'!"{safe_q}"')
+        elif any([set_code, collector_number, rarity, card_type, tokens]):
+            parts.append(f"({query})")
+        else:
+            parts.append(query)
+
+    if set_code:
+        parts.append(f"set:{set_code}")
+    if collector_number:
+        parts.append(f"cn:{collector_number}")
+    if rarity:
+        parts.append(f"r:{rarity}")
+    if card_type:
+        if card_type == "token":
+            parts.append("(t:token OR layout:token OR layout:double_faced_token)")
+        elif card_type == "emblem":
+            parts.append("(t:emblem OR layout:emblem)")
+        else:
+            parts.append(f"t:{card_type}")
+    elif tokens:
+        parts.append("(t:token OR t:emblem OR layout:token OR layout:double_faced_token OR layout:emblem)")
+
+    scryfall_query = " ".join(parts).strip()
 
     key = (scryfall_query.lower(), page, unique, page_size, tokens)
     cached = _search_cache_get(key)
@@ -585,7 +616,13 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
         return cached
 
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    params = {"q": scryfall_query, "page": page, "unique": unique, "order": "name"}
+    params = {
+        "q": scryfall_query,
+        "page": page,
+        "unique": unique,
+        "order": "name",
+        "include_extras": "true",
+    }
     loop = asyncio.get_running_loop()
     try:
         async with httpx.AsyncClient(headers=headers, timeout=20.0, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)) as client:
@@ -597,9 +634,10 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
                     await loop.run_in_executor(None, _record_scryfall_429, resp.headers.get("Retry-After"), attempt)
                     continue
                 break
-            if resp.status_code == 404 and exact_match and not basic_name:
+            if resp.status_code == 404 and exact_match and not basic_name and query and not has_operators:
                 await loop.run_in_executor(None, _throttle_scryfall)
-                resp = await client.get(_SCRYFALL_SEARCH_URL, params={"q": query, "page": page, "unique": unique, "order": "name"})
+                fallback_params = {**params, "q": " ".join([query] + parts[1:]).strip()}
+                resp = await client.get(_SCRYFALL_SEARCH_URL, params=fallback_params)
     except httpx.HTTPError:
         return JSONResponse(status_code=502, content={"error": "scryfall_unavailable"})
 
@@ -610,7 +648,7 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
             content={"error": "rate_limited", "retry_after": int(retry_after) if retry_after.isdigit() else 60},
         )
     if resp.status_code == 404:
-        empty = _search_payload(query, page, [], False, 0)
+        empty = _search_payload(query or scryfall_query, page, [], False, 0)
         _search_cache_put(key, empty)
         return empty
     if resp.status_code >= 400:
@@ -620,12 +658,12 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
     raw_items = body.get("data") or []
     if basic_name:
         raw_items = [c for c in raw_items if "basic" in str(c.get("type_line") or "").lower()]
-    else:
+    elif query:
         q_low = (basic_name or query).strip().lower()
         raw_items.sort(key=lambda c: 0 if str(c.get("name") or "").strip().lower() == q_low else 1)
 
     cards = [_search_card(c) for c in raw_items][:page_size]
-    result = _search_payload(query, page, cards, bool(body.get("has_more")), int(body.get("total_cards") or 0))
+    result = _search_payload(query or scryfall_query, page, cards, bool(body.get("has_more")), int(body.get("total_cards") or 0))
     _search_cache_put(key, result)
     return result
 
@@ -744,7 +782,9 @@ async def api_cb_create_blank(payload: Dict[str, Any] = Body(default={})):
     }
     loop = asyncio.get_running_loop()
     project = await loop.run_in_executor(None, lambda: build_card_project(blank_card))
-    project["name"] = raw_name or "New Card"
+    if not raw_name or raw_name.lower() in ("untitled", "unknown", "new card", "card"):
+        raw_name = f"Card_{str(project.get('project_id') or '')[:6]}"
+    project["name"] = raw_name
     for face in project.get("faces") or []:
         if isinstance(face, dict):
             face["art_layer"] = {**(face.get("art_layer") or {}), "url": "", "source": None, "local_path": None}
@@ -1022,22 +1062,17 @@ def _face_specs(raw) -> Dict[int, Any]:
 
 @router.post("/export-batch")
 async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
-    """Render each project to PNG or PDF.
-
-    PDF goes where the Deck Generator reads it: the front face to cards/fronts/<name>.pdf and,
-    for double-faced cards (transform, modal_dfc, reversible_card, double_faced_token: the
-    layouts with one recipe per face), the second face to cards/backs/<name>.pdf, which the
-    Deck Generator pairs with the same-named front. PNG goes to cards/png/<name>.png
-    (+ <name>_back.png). A target_dir puts everything there, backs with a _back suffix.
-    """
+    """Render each project to PNG or PDF with collision detection (overwrite, rename, auto_tag)."""
     root_dir = (payload.get("root_dir") or "").strip()
     project_ids = payload.get("project_ids") or []
     target_dir = (payload.get("target_dir") or "").strip()
     frame_specs = payload.get("frame_specs") if isinstance(payload.get("frame_specs"), dict) else {}
     export_format = str(payload.get("export_format") or "png").lower()
+    collision_mode = str(payload.get("collision_mode") or "overwrite").lower()
+    custom_names = payload.get("custom_names") if isinstance(payload.get("custom_names"), dict) else {}
+
     if export_format not in ("png", "pdf"):
         raise HTTPException(status_code=400, detail="Unsupported export format: %s" % export_format)
-
     if not root_dir or not os.path.isdir(root_dir):
         raise HTTPException(status_code=400, detail="Invalid active project.")
     if not project_ids:
@@ -1056,19 +1091,72 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
     os.makedirs(front_dir, exist_ok=True)
     os.makedirs(back_dir, exist_ok=True)
 
-    files, backs = [], []
+    loaded_items = []
     for project_id in project_ids:
         project = load_project_file(project_id, root_dir=root_dir)
         if project is None or not project.get("recipe"):
             raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
-        stem = safe_card_filename(project.get("name") or project_id)
-        specs = _face_specs(frame_specs.get(project_id))
+        custom_raw = str(custom_names.get(project_id) or "").strip()
+        raw_name = custom_raw or str(project.get("name") or "").strip()
+        if not raw_name or raw_name.lower() in ("untitled", "unknown", "card", "new card"):
+            stem = safe_card_filename(f"{raw_name or 'card'}_{str(project_id)[:6]}")
+        else:
+            stem = safe_card_filename(raw_name)
         face_indexes = sorted({(r.get("face_index") or 0) for r in project["recipe"].get("recipes") or []}) or [0]
         double_faced = len(face_indexes) >= 2
+        loaded_items.append((project_id, project, stem, face_indexes, double_faced))
+
+    def _paths_for_stem(cand_stem: str, double_faced: bool) -> list[str]:
+        res = [os.path.join(front_dir, f"{cand_stem}.{export_format}")]
+        if double_faced:
+            res.append(os.path.join(back_dir, f"{cand_stem}{back_suffix}.{export_format}"))
+        return res
+
+    def _next_auto_stem(base_stem: str, double_faced: bool, used: set[str]) -> str:
+        idx = 1
+        while True:
+            cand = f"{base_stem}_{idx}"
+            if cand not in used and not any(os.path.exists(fp) for fp in _paths_for_stem(cand, double_faced)):
+                return cand
+            idx += 1
+
+    if collision_mode == "check":
+        collisions = []
+        seen_stems: set[str] = set()
+        for project_id, project, stem, _face_indexes, double_faced in loaded_items:
+            target_paths = _paths_for_stem(stem, double_faced)
+            disk_hit = next((fp for fp in target_paths if os.path.exists(fp)), None)
+            batch_hit = stem in seen_stems
+            if disk_hit or batch_hit:
+                suggested = _next_auto_stem(stem, double_faced, seen_stems)
+                collisions.append({
+                    "project_id": project_id,
+                    "name": project.get("name") or stem,
+                    "stem": stem,
+                    "existing_path": disk_hit or target_paths[0],
+                    "suggested_name": suggested,
+                })
+                seen_stems.add(suggested)
+            else:
+                seen_stems.add(stem)
+        if collisions:
+            return {"status": "collision", "collisions": collisions}
+
+    files, backs = [], []
+    used_stems: set[str] = set()
+    for project_id, project, stem, face_indexes, double_faced in loaded_items:
+        final_stem = stem
+        if collision_mode == "auto_tag":
+            target_paths = _paths_for_stem(final_stem, double_faced)
+            if final_stem in used_stems or any(os.path.exists(fp) for fp in target_paths):
+                final_stem = _next_auto_stem(final_stem, double_faced, used_stems)
+        used_stems.add(final_stem)
+
+        specs = _face_specs(frame_specs.get(project_id))
         for face_index in face_indexes[:2] if double_faced else face_indexes[:1]:
             is_back = double_faced and face_index == face_indexes[1]
             out_dir, suffix = (back_dir, back_suffix) if is_back else (front_dir, "")
-            out_path = os.path.join(out_dir, f"{stem}{suffix}.{export_format}")
+            out_path = os.path.join(out_dir, f"{final_stem}{suffix}.{export_format}")
             recipe = _face_recipe(project["recipe"], face_index, specs.get(face_index), root_dir)
             if export_format == "pdf":
                 card_image_to_pdf(render_recipe(recipe, scale=scale)["png"], out_path)

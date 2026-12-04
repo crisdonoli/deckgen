@@ -41,6 +41,8 @@ function ensureDgConfig() {
   workspaceState.deck_generator = workspaceState.deck_generator || {};
   workspaceState.deck_generator.card_scales = workspaceState.deck_generator.card_scales || {};
   workspaceState.deck_generator.back_offsets = workspaceState.deck_generator.back_offsets || {};
+  workspaceState.deck_generator.custom_backs = workspaceState.deck_generator.custom_backs || {};
+  workspaceState.deck_generator.generic_back = workspaceState.deck_generator.generic_back || '';
   return workspaceState.deck_generator;
 }
 
@@ -146,6 +148,9 @@ function renderSlotHitboxes(containerEl, slots, face = 'fronts') {
       box.appendChild(tag);
     }
 
+    if (face === 'backs') {
+      box.title = `${slot.name} — Click to change back · Scale: ${slot.scale.toFixed(2)}×`;
+    }
     box.addEventListener('click', () => {
       selectedSlotIndex = slot.index;
       selectedScaleKey = slot.scale_key ?? String(slot.index);
@@ -158,6 +163,9 @@ function renderSlotHitboxes(containerEl, slots, face = 'fronts') {
       slider.value = curScale;
       document.getElementById('dg-slot-scale-val').textContent = `${Number(curScale).toFixed(2)}×`;
       renderSlotHitboxes(containerEl, slots, face);
+      if (face === 'backs' && typeof window.openBackPickerModal === 'function') {
+        window.openBackPickerModal(slot);
+      }
     });
     containerEl.appendChild(box);
   });
@@ -186,6 +194,8 @@ async function fetchFacePreview(face, page) {
       bleed_mm: cfg.bleed_mm || 0,
       page,
       card_scales: cfg.card_scales,
+      custom_backs: cfg.custom_backs || {},
+      generic_back: cfg.generic_back || '',
       dfc_backs: Boolean(cfg.dfc_backs),
     }),
   });
@@ -296,7 +306,7 @@ async function persist() {
 
   document.getElementById('dg-calibrate-btn')?.addEventListener('click', () => {
     const cfg = readControlsToConfig();
-    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&landscape=${cfg.landscape ? 'true' : 'false'}&dpi=300`;
+    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&landscape=${cfg.landscape ? 'true' : 'false'}&card_spacing=${encodeURIComponent(cfg.card_spacing || 0)}&dpi=300`;
     window.open(url, '_blank');
   });
 
@@ -339,73 +349,113 @@ async function persist() {
     refreshPreviews();
   });
 
-  // Matrix Alignment Check Modal (Front − Flip(Back) == 0)
-  const alignModal = document.getElementById('dg-align-modal');
-  const runAlignmentCheck = async () => {
-    const cfg = readControlsToConfig();
-    const off = currentBackOffset(cfg);
-    const statusEl = document.getElementById('dg-align-status');
-    const statsEl = document.getElementById('dg-align-stats');
-    const diffImg = document.getElementById('dg-align-diff-img');
-    if (statusEl) {
-      statusEl.textContent = 'Calculando matriz Front − Flip(Back)...';
-      statusEl.style.color = 'var(--text)';
+  // Interactive Back Picker Modal (click on any back card)
+  let activeBackSlot = null;
+  const backModal = document.getElementById('dg-back-modal');
+  const backModalName = document.getElementById('dg-back-modal-card-name');
+  const backModalInfo = document.getElementById('dg-back-modal-info');
+  const backUseDefaultBtn = document.getElementById('dg-back-use-default-btn');
+  const backRestoreDfcBtn = document.getElementById('dg-back-restore-dfc-btn');
+  const backUploadBtn = document.getElementById('dg-back-upload-btn');
+  const backUploadInput = document.getElementById('dg-back-upload-input');
+  const backApplyAllChk = document.getElementById('dg-back-apply-all');
+  const backProjectGrid = document.getElementById('dg-back-project-grid');
+
+  async function applySelectedBack(backRef) {
+    const cfg = ensureDgConfig();
+    const applyAll = Boolean(backApplyAllChk?.checked);
+    if (applyAll) {
+      cfg.generic_back = backRef === '__default__' ? '' : backRef;
+      if (activeBackSlot?.back_key) {
+        if (backRef === '__default__') cfg.custom_backs[activeBackSlot.back_key] = '__default__';
+        else delete cfg.custom_backs[activeBackSlot.back_key];
+      }
+    } else if (activeBackSlot?.back_key) {
+      if (backRef === null) delete cfg.custom_backs[activeBackSlot.back_key];
+      else cfg.custom_backs[activeBackSlot.back_key] = backRef;
     }
-    alignModal?.classList.add('open');
+    backModal?.classList.remove('open');
+    await persist();
+    await refreshPreviews();
+  }
+
+  window.openBackPickerModal = async function openBackPickerModal(slot) {
+    activeBackSlot = slot;
+    const cfg = ensureDgConfig();
+    const backKey = slot?.back_key || slot?.scale_key || slot?.name || '';
+    if (backModalName) backModalName.textContent = backKey || `Slot #${(slot?.index ?? 0) + 1}`;
+    const kindLabel = slot?.back_kind === 'transform'
+      ? 'Transform / DFC Back'
+      : (slot?.back_kind === 'paired'
+        ? 'Paired Back (cards/backs)'
+        : (slot?.back_kind === 'custom' ? 'Custom Back' : 'Default Back'));
+    if (backModalInfo) backModalInfo.textContent = `Current back: ${slot?.name || 'default_back.png'} (${kindLabel})`;
+    if (backRestoreDfcBtn) {
+      backRestoreDfcBtn.style.display = slot?.has_dfc_back && cfg.custom_backs?.[backKey] ? 'inline-flex' : 'none';
+    }
+    if (backApplyAllChk) backApplyAllChk.checked = false;
+    if (backProjectGrid) {
+      backProjectGrid.innerHTML = '<div style="font-size:12px; color:var(--text-muted); grid-column:1/-1;">Loading project cards...</div>';
+    }
+    backModal?.classList.add('open');
+
     try {
-      const resp = await fetch('/api/deck/verify-alignment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paper: cfg.paper,
-          landscape: cfg.landscape,
-          cut: cfg.cut,
-          color: cfg.color,
-          thickness: cfg.thickness,
-          mark_len: cfg.mark_len,
-          card_spacing: cfg.card_spacing,
-          duplex_flip: cfg.duplex_flip,
-          bleed_mm: cfg.bleed_mm || 0,
-          back_offset_x: off.x,
-          back_offset_y: off.y,
-          dpi: 150,
-        }),
-      });
+      const rootDir = getActiveRootDir();
+      const resp = await fetch(`/api/deck/project-cards?root_dir=${encodeURIComponent(rootDir)}&source_folder=${encodeURIComponent(cfg.source_folder || '')}`);
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || 'Error al verificar alineación');
-      if (diffImg && data.diff_image_data_url) diffImg.src = data.diff_image_data_url;
-      if (statusEl) {
-        if (data.aligned_zero) {
-          statusEl.textContent = '✓ Alineación perfecta: Front − Flip(Back) = 0 absoluto (0 píxeles de diferencia)';
-          statusEl.style.color = '#22c55e';
-        } else {
-          statusEl.textContent = `⚠ Diferencia detectada: ${data.nonzero_pixels.toLocaleString()} píxeles ≠ 0 (max_diff = ${data.max_diff})`;
-          statusEl.style.color = '#f59e0b';
-        }
+      const cards = Array.isArray(data.cards) ? data.cards : [];
+      if (!backProjectGrid) return;
+      backProjectGrid.innerHTML = '';
+      if (!cards.length) {
+        backProjectGrid.innerHTML = '<div style="font-size:12px; color:var(--text-muted); grid-column:1/-1;">No cards/backs found in project yet.</div>';
+        return;
       }
-      if (statsEl) {
-        statsEl.textContent = `Grilla: ${data.grid[0]}×${data.grid[1]} · Duplex Mirror: ${data.duplex_flip ? 'ON' : 'OFF'} · Back Offset: (${data.back_offset_mm[0]} mm, ${data.back_offset_mm[1]} mm) · Media |Δ|: ${data.mean_abs_diff}`;
-      }
-    } catch (err) {
-      if (statusEl) {
-        statusEl.textContent = `Error: ${err.message || err}`;
-        statusEl.style.color = 'var(--danger)';
+      cards.forEach((item) => {
+        const tile = document.createElement('div');
+        tile.className = 'art-result-card';
+        tile.style.cursor = 'pointer';
+        tile.innerHTML = `
+          <img src="${item.thumb_url}" loading="lazy" alt="${item.name}" style="width:100%; aspect-ratio:5/7; object-fit:cover; border-radius:4px; background:#111;">
+          <div style="font-size:11px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${item.name}">${item.name}</div>
+          <div style="font-size:10px; color:var(--text-muted);">${item.folder}</div>
+        `;
+        tile.addEventListener('click', () => applySelectedBack(item.rel_path || item.path));
+        backProjectGrid.appendChild(tile);
+      });
+    } catch {
+      if (backProjectGrid) {
+        backProjectGrid.innerHTML = '<div style="font-size:12px; color:var(--danger); grid-column:1/-1;">Error loading project cards.</div>';
       }
     }
   };
-  document.getElementById('dg-verify-align-btn')?.addEventListener('click', runAlignmentCheck);
-  document.getElementById('dg-align-close')?.addEventListener('click', () => alignModal?.classList.remove('open'));
-  document.getElementById('dg-align-ok-btn')?.addEventListener('click', () => alignModal?.classList.remove('open'));
-  document.getElementById('dg-align-zero-btn')?.addEventListener('click', async () => {
-    const cfg = readControlsToConfig();
-    cfg.duplex_flip = true;
-    document.getElementById('dg-duplex-flip').checked = true;
-    delete cfg.back_offsets[backOffsetKey(cfg)];
-    showBackOffsetControls(cfg);
-    persist();
-    refreshPreviews();
-    await runAlignmentCheck();
-    showToast('✓ Calibrado a 0 absoluto (Duplex Mirror ON · Back Offset 0, 0)');
+
+  document.getElementById('dg-back-modal-close')?.addEventListener('click', () => backModal?.classList.remove('open'));
+  backModal?.addEventListener('click', (e) => { if (e.target === backModal) backModal.classList.remove('open'); });
+  backUseDefaultBtn?.addEventListener('click', () => applySelectedBack('__default__'));
+  backRestoreDfcBtn?.addEventListener('click', () => applySelectedBack(null));
+  backUploadBtn?.addEventListener('click', () => backUploadInput?.click());
+  backUploadInput?.addEventListener('change', async () => {
+    const file = backUploadInput.files?.[0];
+    backUploadInput.value = '';
+    if (!file) return;
+    const rootDir = getActiveRootDir();
+    if (!rootDir) return showToast('Primero crea o carga un proyecto en Home.');
+    const form = new FormData();
+    form.append('file', file);
+    form.append('root_dir', rootDir);
+    form.append('card_name', activeBackSlot?.back_key || file.name);
+    setGlobalLoading(true, 'Uploading custom back...');
+    try {
+      const resp = await fetch('/api/deck/upload-back', { method: 'POST', body: form });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || 'Error uploading back');
+      await applySelectedBack(data.rel_path || data.path);
+      showToast('Back updated');
+    } catch (err) {
+      showToast(err.message || 'Error uploading back');
+    } finally {
+      setGlobalLoading(false);
+    }
   });
 
   // Export Sheet DPI popup
@@ -503,6 +553,8 @@ async function persist() {
       bleed_mm: cfg.bleed_mm || 0,
       export_dpi: exportDpi,
       card_scales: cfg.card_scales,
+      custom_backs: cfg.custom_backs || {},
+      generic_back: cfg.generic_back || '',
       dfc_backs: Boolean(cfg.dfc_backs),
       collision_mode: 'check',
     };

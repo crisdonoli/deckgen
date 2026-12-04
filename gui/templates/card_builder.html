@@ -132,13 +132,41 @@
           <div>
             <label class="label" style="margin-top:0;">Search Card (HD JSON / Scryfall)</label>
             <div class="row">
-              <input type="text" id="cb-search-input" class="input" placeholder="e.g. Sol Ring" style="width:210px;">
-              <label for="cb-search-tokens" title="Search Scryfall tokens instead of regular cards" style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer; white-space:nowrap;">
-                <input type="checkbox" id="cb-search-tokens"> Tokens
+              <input type="text" id="cb-search-input" class="input" placeholder="e.g. Sol Ring, set:mh3, t:emblem" style="width:220px;">
+              <label for="cb-search-tokens" title="Filter tokens and emblems" style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer; white-space:nowrap;">
+                <input type="checkbox" id="cb-search-tokens"> Tokens/Emblems
               </label>
+              <button type="button" id="cb-search-adv-toggle" class="btn btn-sm" title="Advanced Scryfall filters (Set, Collector #, Rarity, Type)">Filters ▾</button>
               <button type="button" id="cb-search-btn" class="btn btn-primary">Search</button>
               <button type="button" id="cb-scryfall-import-btn" class="btn"><i data-ico="download" data-ico-size="13"></i> Scryfall JSON</button>
               <button type="button" id="cb-new-blank-btn" class="btn" title="Create a clean blank card with the default regular template"><i data-ico="plus" data-ico-size="13"></i> Blank Card</button>
+              <button type="button" id="cb-import-full-png-btn" class="btn" title="Import one or more full-card .png images directly (hides frame/text layers automatically)"><i data-ico="image" data-ico-size="13"></i> Import PNGs</button>
+              <input type="file" id="cb-import-full-png-input" accept=".png,image/png" multiple hidden>
+            </div>
+            <div id="cb-search-adv-row" class="row" style="display:none; gap:6px; margin-top:6px; flex-wrap:wrap;">
+              <input type="text" id="cb-search-set" class="input" placeholder="Set (e.g. mh3)" style="width:105px; font-size:12px;">
+              <input type="text" id="cb-search-cn" class="input" placeholder="CN (e.g. 123)" style="width:95px; font-size:12px;">
+              <select id="cb-search-rarity" class="select" style="width:115px; font-size:12px;">
+                <option value="">Any Rarity</option>
+                <option value="common">Common</option>
+                <option value="uncommon">Uncommon</option>
+                <option value="rare">Rare</option>
+                <option value="mythic">Mythic</option>
+                <option value="special">Special</option>
+              </select>
+              <select id="cb-search-type" class="select" style="width:130px; font-size:12px;">
+                <option value="">Any Type / Layout</option>
+                <option value="token">Token</option>
+                <option value="emblem">Emblem</option>
+                <option value="creature">Creature</option>
+                <option value="instant">Instant</option>
+                <option value="sorcery">Sorcery</option>
+                <option value="artifact">Artifact</option>
+                <option value="enchantment">Enchantment</option>
+                <option value="planeswalker">Planeswalker</option>
+                <option value="land">Land</option>
+                <option value="battle">Battle</option>
+              </select>
             </div>
           </div>
           <div>
@@ -998,5 +1026,27 @@
     <img id="cb-layer-hover-img" src="" alt="" style="width:100%; border-radius:4px; display:block; background:#111;">
     <div id="cb-layer-hover-caption" style="font-size:11px; margin-top:4px; text-align:center; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></div>
   </div>
+  <!-- Export Collision Modal -->
+  <div id="cb-export-collision-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 540px; max-width: 95vw; max-height: 85vh; display:flex; flex-direction:column;">
+      <div class="modal-header">
+        <span>⚠ File Name Collision on Export</span>
+        <button type="button" class="modal-close" id="cb-exp-col-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto;">
+        <p style="margin:0; font-size:12.5px; color:var(--text-muted);">
+          One or more cards already exist in the destination folder (or share the same filename). Choose how to proceed:
+        </p>
+        <div id="cb-exp-col-list" style="display:flex; flex-direction:column; gap:8px; max-height:260px; overflow-y:auto;"></div>
+        <div class="row" style="justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-top:6px;">
+          <button type="button" id="cb-exp-col-cancel" class="btn btn-sm">Cancel</button>
+          <button type="button" id="cb-exp-col-overwrite" class="btn btn-sm" style="border-color:var(--danger); color:var(--danger);">Overwrite</button>
+          <button type="button" id="cb-exp-col-rename" class="btn btn-sm">Rename &amp; Save</button>
+          <button type="button" id="cb-exp-col-autotag" class="btn btn-sm btn-primary">Auto-tag / Counter</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
 </body>
 </html>
