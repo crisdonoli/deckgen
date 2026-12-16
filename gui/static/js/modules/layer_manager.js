@@ -3660,7 +3660,18 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
   // Set Symbol (Rune)
   const sx = width / 750;
   const sy = height / 1050;
-  const L = card?.layout || null;
+  const rawL = (card?.layout && typeof card.layout === 'object') ? card.layout : null;
+  const needsLayoutDefaults = !rawL
+    || !rawL.title
+    || !rawL.type_line
+    || !rawL.mana_cost
+    || !rawL.oracle_box
+    || !rawL.pt_text
+    || !rawL.set_symbol
+    || !rawL.artist;
+  const L = (needsLayoutDefaults && face)
+    ? { ...buildLayoutFromProjectFace(face), ...(rawL || {}) }
+    : rawL;
   const colInfo = face?.text_layers?.collector_info || {};
   const setCode = (card?.set || colInfo.set || 'mtg').toLowerCase();
   const rarity = (card?.rarity || colInfo.rarity || 'common').toLowerCase();
@@ -3744,7 +3755,7 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
       drawManaCostRow(ctx, manaText, manaRightX, manaY, manaSize, symbolImgMap);
     }
 
-    const titleAndOff = resolveTitleAndOfficialLayout(card, face);
+    const titleAndOff = resolveTitleAndOfficialLayout(card && L ? { ...card, layout: L } : card, face);
 
     if (titleText) {
       const tEff = titleAndOff.title;

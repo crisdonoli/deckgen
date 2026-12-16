@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Deck Generator - DeckGen Studio</title>
   <link rel="stylesheet" href="/static/css/main.css?v=34">
-  <script type="module" src="/static/js/deck_generator.js?v=34"></script>
+  <script type="module" src="/static/js/deck_generator.js?v=36"></script>
 </head>
 <body>
   $navbar
@@ -26,11 +26,21 @@
 
       <div class="ribbon-group">
         <div class="ribbon-controls">
-          <select id="dg-paper" class="select" style="width:76px;">
-            <option value="a4" selected>A4</option>
-            <option value="a3">A3</option>
-            <option value="a4-3">A4-3</option>
+          <select id="dg-paper" class="select" style="width:132px;" title="Paper preset or custom sheet size">
+            <option value="a4" selected>A4 (210×297)</option>
+            <option value="a3">A3 (297×420)</option>
+            <option value="a4-3">A4-3 (297×420)</option>
+            <option value="custom">Custom...</option>
           </select>
+          <label class="row" style="font-size:12px;" title="Editable sheet dimensions in mm (base portrait Width × Height; Landscape swaps them automatically)">
+            <span>W×H (mm):</span>
+            <input type="number" id="dg-paper-w" class="input" value="210" min="64" max="2500" step="0.1" style="width:62px;" title="Sheet width (mm)">
+            <span>×</span>
+            <input type="number" id="dg-paper-h" class="input" value="297" min="89" max="2500" step="0.1" style="width:62px;" title="Sheet height (mm)">
+          </label>
+          <button type="button" id="dg-paper-reset-btn" class="btn btn-sm" style="display:none;" title="Restore preset default dimensions">↺</button>
+          <button type="button" id="dg-paper-save-custom-btn" class="btn btn-sm" title="Create or save a custom paper size">+ Custom</button>
+          <button type="button" id="dg-paper-del-custom-btn" class="btn btn-sm" style="display:none; color:var(--danger);" title="Delete selected custom paper size">🗑</button>
           <label class="row" style="font-size:12px; cursor:pointer;">
             <input type="checkbox" id="dg-landscape">
             <span>Landscape</span>
@@ -158,10 +168,15 @@
         <div>
           <label class="label" style="margin-top:0;">Face to export</label>
           <select id="dg-export-face" class="select">
-            <option value="fronts">Fronts</option>
-            <option value="backs">Backs</option>
+            <option value="both" selected>Both (Fronts &amp; Backs)</option>
+            <option value="fronts">Fronts only</option>
+            <option value="backs">Backs only</option>
           </select>
         </div>
+        <label id="dg-export-interleaved-row" class="row" style="font-size:12px; cursor:pointer; gap:6px;" title="Generates an extra single PDF alternating Front page 1, Back page 1, Front page 2, Back page 2... for automatic duplex printers">
+          <input type="checkbox" id="dg-export-interleaved">
+          <span>Also save combined duplex PDF (interleaved Front / Back)</span>
+        </label>
         <div>
           <label class="label" style="margin-top:0;">Resolution (DPI)</label>
           <select id="dg-export-dpi" class="select">
@@ -212,6 +227,39 @@
         </div>
         <div style="font-size:12px; font-weight:600; margin-top:4px;">Available Project Cards &amp; Backs</div>
         <div id="dg-back-project-grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(115px, 1fr)); max-height:320px; overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Edit Custom Paper Size Modal -->
+  <div id="dg-custom-paper-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 380px; max-width: 94vw;">
+      <div class="modal-header">
+        <span>📄 Custom Paper Size</span>
+        <button type="button" class="modal-close" id="dg-cp-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
+        <div>
+          <label class="label" style="margin-top:0;">Preset Name</label>
+          <input type="text" id="dg-cp-name" class="input" placeholder="e.g. US Letter, Tabloid, Super A3...">
+        </div>
+        <div class="row" style="gap:10px;">
+          <div style="flex:1;">
+            <label class="label" style="margin-top:0;">Width (mm)</label>
+            <input type="number" id="dg-cp-w" class="input" min="64" max="2500" step="0.1" value="215.9">
+          </div>
+          <div style="flex:1;">
+            <label class="label" style="margin-top:0;">Height (mm)</label>
+            <input type="number" id="dg-cp-h" class="input" min="89" max="2500" step="0.1" value="279.4">
+          </div>
+        </div>
+        <p style="margin:0; font-size:11.5px; color:var(--text-muted);">
+          Minimum size for 1 card is 63.5 × 88.9 mm. Orientation can be flipped anytime with Landscape.
+        </p>
+        <div class="row" style="justify-content:flex-end; gap:8px;">
+          <button type="button" id="dg-cp-cancel" class="btn">Cancel</button>
+          <button type="button" id="dg-cp-save" class="btn btn-primary">Save Custom Size</button>
+        </div>
       </div>
     </div>
   </div>

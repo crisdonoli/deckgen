@@ -83,7 +83,7 @@ class _BoundedLRU:
 
 
 _ART_CACHE = _BoundedLRU(24)
-_FONT_CACHE = _BoundedLRU(64)
+_FONT_TLS = threading.local()
 _SYMBOL_CACHE = _BoundedLRU(128)
 _CODE_INDEX = {}
 
@@ -694,8 +694,13 @@ def draw_set_symbol(canvas: Image.Image, recipe: dict, layout: dict, warnings: l
 
 def _font(kind: str, size: int, warnings: list):
     key = (kind, int(size))
-    if key in _FONT_CACHE:
-        return _FONT_CACHE[key]
+    fcache = getattr(_FONT_TLS, "cache", None)
+    if fcache is None:
+        fcache = OrderedDict()
+        _FONT_TLS.cache = fcache
+    if key in fcache:
+        fcache.move_to_end(key)
+        return fcache[key]
     index = _db_index("font")
     font = None
     for code in FONT_PREFS.get(kind, FONT_PREFS["body"]):
@@ -712,7 +717,9 @@ def _font(kind: str, size: int, warnings: list):
     if font is None:
         font = ImageFont.load_default()
         warnings.append("font_fallback")
-    _FONT_CACHE[key] = font
+    fcache[key] = font
+    while len(fcache) > 64:
+        fcache.popitem(last=False)
     return font
 
 
@@ -1324,6 +1331,11 @@ def render_recipe(recipe: dict, art_override=None, canvas: tuple = DEFAULT_CANVA
     resampled once from their sources; text, SVG symbols and shapes are drawn natively), so a
     higher scale adds real detail. The legacy recipe path is drawn at 1x and upscaled.
     """
+def render_recipe_image(recipe: dict, art_override=None, scale: float = 1.0, canvas: tuple = DEFAULT_CANVAS) -> dict:
+    """Render the first face directly to an RGBA Pillow Image (skipping PNG compression).
+
+    Used by PDF export so we never encode+decode a 50 MB PNG intermediate per card.
+    """
     face, meta = _pick_recipe(recipe)
     declared = meta.get("canvas") or {}
     base_w = int(declared.get("width") or canvas[0])
@@ -1345,7 +1357,6 @@ def render_recipe(recipe: dict, art_override=None, canvas: tuple = DEFAULT_CANVA
     layout = get_template_layout(face.get("template") or "")
     text_ops = frame_spec.get("text_ops") if use_spec else None
     if isinstance(text_ops, list):
-        # Set symbol and text exactly as the Card Builder preview drew them.
         spec_w = float(frame_spec.get("canvas_width") or base_w)
         replay_canvas_ops(image, text_ops, warnings, scale=width / spec_w)
     else:
@@ -1354,11 +1365,16 @@ def render_recipe(recipe: dict, art_override=None, canvas: tuple = DEFAULT_CANVA
             draw_text(image, face, layout, warnings)
     if image.size != (out_w, out_h):
         image = image.resize((out_w, out_h), Image.LANCZOS)
-    buffer = io.BytesIO()
-    # Physical size metadata: the 1500 px wide card is 2.5 in, i.e. 600 DPI at scale 1.
     dpi = 600.0 * out_w / float(base_w)
-    image.save(buffer, format="PNG", dpi=(dpi, dpi))
-    return {"png": buffer.getvalue(), "width": out_w, "height": out_h, "warnings": warnings}
+    return {"image": image, "width": out_w, "height": out_h, "dpi": dpi, "warnings": warnings}
+
+
+def render_recipe(recipe: dict, art_override=None, scale: float = 1.0, canvas: tuple = DEFAULT_CANVAS) -> dict:
+    """Render the first face to PNG bytes. `scale` multiplies the 1500x2100 canvas (2.0 = 3000x4200)."""
+    res = render_recipe_image(recipe, art_override=art_override, scale=scale, canvas=canvas)
+    buffer = io.BytesIO()
+    res["image"].save(buffer, format="PNG", dpi=(res["dpi"], res["dpi"]), compress_level=3)
+    return {"png": buffer.getvalue(), "width": res["width"], "height": res["height"], "warnings": res["warnings"]}
 
 
 def save_recipe_png(recipe: dict, out_path: str, art_override=None, scale: float = 1.0) -> str:

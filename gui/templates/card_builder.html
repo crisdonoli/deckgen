@@ -115,7 +115,7 @@
       word-break: break-word;
     }
   </style>
-  <script type="module" src="/static/js/card_builder.js?v=109"></script>
+  <script type="module" src="/static/js/card_builder.js?v=113"></script>
 </head>
 <body>
   $navbar
@@ -206,6 +206,7 @@
               <button type="button" id="cb-default-back-btn" class="btn btn-sm" title="Upload the default back used by every card without a custom back"><i data-ico="image"></i> Default Back</button>
               <input type="file" id="cb-default-back-input" accept=".png,.jpg,.jpeg,.webp" hidden>
               <button type="button" id="cb-select-all-btn" class="btn btn-sm"><i data-ico="check-square"></i> Select All</button>
+              <button type="button" id="cb-apply-hd-not-ready-btn" class="btn btn-sm" title="Apply HD JSON art to all Not Ready cards (leaves cards without a match empty)"><i data-ico="book"></i> HD JSON (Not Ready)</button>
               <select id="cb-ready-filter" class="select" style="width:auto;" title="Show cards by Ready status">
                 <option value="all">All cards</option>
                 <option value="not_ready">Not ready</option>
@@ -1040,6 +1041,7 @@
         <div id="cb-exp-col-list" style="display:flex; flex-direction:column; gap:8px; max-height:260px; overflow-y:auto;"></div>
         <div class="row" style="justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-top:6px;">
           <button type="button" id="cb-exp-col-cancel" class="btn btn-sm">Cancel</button>
+          <button type="button" id="cb-exp-col-skip" class="btn btn-sm" title="Skip all cards that are already saved in the destination folder">Skip Existing</button>
           <button type="button" id="cb-exp-col-overwrite" class="btn btn-sm" style="border-color:var(--danger); color:var(--danger);">Overwrite</button>
           <button type="button" id="cb-exp-col-rename" class="btn btn-sm">Rename &amp; Save</button>
           <button type="button" id="cb-exp-col-autotag" class="btn btn-sm btn-primary">Auto-tag / Counter</button>

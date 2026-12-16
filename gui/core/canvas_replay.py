@@ -28,8 +28,20 @@ except ImportError:
     from core.svg_raster import rasterize_svg
 
 _BASE_SUPERSAMPLE = 4
-_supersample = _BASE_SUPERSAMPLE  # set per replay (see replay_canvas_ops)
 _CURVE_STEPS = 24
+_TLS = threading.local()
+
+
+def _get_supersample() -> int:
+    return getattr(_TLS, "supersample", _BASE_SUPERSAMPLE)
+
+
+def _get_thread_font_cache() -> OrderedDict:
+    cache = getattr(_TLS, "font_cache", None)
+    if cache is None:
+        cache = OrderedDict()
+        _TLS.font_cache = cache
+    return cache
 
 # Mirrors the @font-face rules in templates/card_builder.html. Beleren is declared for every
 # weight (the file is already Bold), so the browser never synthesises bold for it. MPlantin is
@@ -78,7 +90,6 @@ class _BoundedLRU:
             return len(self._data)
 
 
-_FONT_CACHE = _BoundedLRU(64)
 _IMAGE_CACHE = _BoundedLRU(48)
 
 
@@ -146,7 +157,7 @@ def _faux_bold_stroke(size: float) -> int:
     else:
         t = (size - 9) / 27.0
         ratio = (1 / 24.0) + t * ((1 / 32.0) - (1 / 24.0))
-    return int(round(_supersample * size * ratio / 2.0))
+    return int(round(_get_supersample() * size * ratio / 2.0))
 
 
 def _font_for(css_font: str, warnings: list):
@@ -155,6 +166,8 @@ def _font_for(css_font: str, warnings: list):
         warnings.append("canvas_font_unparsed:%s" % css_font)
         return None, 0, 10.0
     size, weight, italic, families = parsed
+    ss = _get_supersample()
+    fcache = _get_thread_font_cache()
     for family in families:
         rel = _FONT_FILES.get((family, italic))
         if rel is None:
@@ -162,11 +175,15 @@ def _font_for(css_font: str, warnings: list):
         path = shared_file_path(rel)
         if not path.is_file():
             continue
-        key = (str(path), size, _supersample)
-        font = _FONT_CACHE.get(key)
-        if font is None:
-            font = ImageFont.truetype(str(path), max(1, int(round(size * _supersample))))
-            _FONT_CACHE[key] = font
+        key = (str(path), size, ss)
+        font = fcache.get(key)
+        if font is not None:
+            fcache.move_to_end(key)
+        else:
+            font = ImageFont.truetype(str(path), max(1, int(round(size * ss))))
+            fcache[key] = font
+            while len(fcache) > 64:
+                fcache.popitem(last=False)
         stroke = _faux_bold_stroke(size) if weight >= 600 and family in _SYNTHETIC_BOLD_FAMILIES else 0
         return font, stroke, size
     warnings.append("canvas_font_missing:%s" % css_font)
@@ -271,15 +288,16 @@ def _poly_coverage(subpaths, stroke_width=None):
     x1 = math.ceil(max(p[0] for p in points) + pad)
     y1 = math.ceil(max(p[1] for p in points) + pad)
     w, h = max(1, x1 - x0), max(1, y1 - y0)
-    big = Image.new("L", (w * _supersample, h * _supersample), 0)
+    ss = _get_supersample()
+    big = Image.new("L", (w * ss, h * ss), 0)
     draw = ImageDraw.Draw(big)
     for sub in subpaths:
-        scaled = [((px - x0) * _supersample, (py - y0) * _supersample) for px, py in sub]
+        scaled = [((px - x0) * ss, (py - y0) * ss) for px, py in sub]
         if stroke_width is None:
             if len(scaled) >= 3:
                 draw.polygon(scaled, fill=255)
         elif len(scaled) >= 2:
-            width = max(1, int(round(stroke_width * _supersample)))
+            width = max(1, int(round(stroke_width * ss)))
             draw.line(scaled, fill=255, width=width, joint="curve")
     return big.resize((w, h), Image.LANCZOS), (x0, y0)
 
@@ -405,9 +423,10 @@ def _draw_text(canvas, op, state, warnings):
     font, stroke, size = _font_for(op.get("font") or state.font, warnings)
     if font is None:
         return
+    ss = _get_supersample()
     ascent, descent = font.getmetrics()
-    natural = font.getlength(text) / float(_supersample)
-    pad = stroke + 4 * _supersample
+    natural = font.getlength(text) / float(ss)
+    pad = stroke + 4 * ss
     big_w = int(math.ceil(font.getlength(text))) + 2 * pad
     big_h = ascent + descent + 2 * pad
     big = Image.new("L", (big_w, big_h), 0)
@@ -417,11 +436,11 @@ def _draw_text(canvas, op, state, warnings):
     target_w = float(op.get("width") or natural)
     scale_x = target_w / natural if natural > 0 else 1.0
     scale_x = max(0.4, min(2.5, scale_x))
-    out_w = max(1, int(round(big_w / float(_supersample) * scale_x)))
-    out_h = max(1, int(round(big_h / float(_supersample))))
+    out_w = max(1, int(round(big_w / float(ss) * scale_x)))
+    out_h = max(1, int(round(big_h / float(ss))))
     coverage = big.resize((out_w, out_h), Image.LANCZOS)
-    origin_x = float(op.get("x") or 0) - (pad / float(_supersample)) * scale_x
-    origin_y = float(op.get("y") or 0) - (pad + ascent) / float(_supersample)
+    origin_x = float(op.get("x") or 0) - (pad / float(ss)) * scale_x
+    origin_y = float(op.get("y") or 0) - (pad + ascent) / float(ss)
     _composite(canvas, coverage, (origin_x, origin_y), _parse_color(state.fillStyle, warnings), state, warnings)
 
 
@@ -497,10 +516,9 @@ def _scaled_op(op: dict, s: float) -> dict:
 
 def replay_canvas_ops(canvas: Image.Image, ops: list, warnings: list, scale: float = 1.0) -> int:
     """Replay recorded calls. `scale` maps the recording canvas onto this one (export DPI)."""
-    global _supersample
     scale = float(scale or 1.0)
     # Supersampling only smooths sub-pixel geometry; at 2x/4x the card is already large.
-    _supersample = max(1, int(round(_BASE_SUPERSAMPLE / max(1.0, scale))))
+    _TLS.supersample = max(1, int(round(_BASE_SUPERSAMPLE / max(1.0, scale))))
     ops = [_scaled_op(op, scale) for op in (ops or []) if isinstance(op, dict)]
     state = _State()
     stack = []

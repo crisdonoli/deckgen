@@ -11,6 +11,7 @@ from core.recipe_renderer import (  # noqa: F401
     draw_set_symbol,
     draw_text,
     render_recipe,
+    render_recipe_image,
     save_recipe_png,
 )
 

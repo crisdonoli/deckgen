@@ -2,16 +2,18 @@ import asyncio
 import base64
 import io
 import os
+import re
 import shutil
 import time
 import urllib.parse
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from config import DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, RENDER_CACHE_DIR
 from core.pdf_build import IMAGE_EXTS, build_pdf, image_to_standard_pdf
+from core.sheets import resolve_paper_dimensions
 from core.workspace import check_dir_collision, ensure_workspace_subdirs, load_project_from_dir, resolve_collision_target, resolve_project_path, to_project_rel_path
 from services.card_project import ScryfallError, register_card_project, resolve_card
 from services.deck_service import build_card_project, build_deck_sheets, card_copy_counts, dfc_back_pairs
@@ -48,6 +50,48 @@ def _set_progress(done: int, total: int, message: str) -> None:
     _PROGRESS_STATE["done"] = False
     _PROGRESS_STATE["current"] = done
     _PROGRESS_STATE["total"] = total
+
+
+def _make_ranged_progress(start_pct: int, end_pct: int, label_prefix: str = ""):
+    span = max(1, end_pct - start_pct)
+
+    def _cb(done: int, total: int, message: str) -> None:
+        frac = done / max(1, total)
+        pct = start_pct + int(round(frac * span))
+        _PROGRESS_STATE["percent"] = min(end_pct, max(start_pct, pct))
+        _PROGRESS_STATE["message"] = f"{label_prefix}{message}" if label_prefix else message
+        _PROGRESS_STATE["done"] = False
+        _PROGRESS_STATE["current"] = done
+        _PROGRESS_STATE["total"] = total
+
+    return _cb
+
+
+def _fmt_mm(val: float) -> str:
+    rounded = round(float(val), 1)
+    return str(int(rounded)) if abs(rounded - round(rounded)) < 0.05 else f"{rounded:.1f}"
+
+
+def _extract_paper_params(payload: Dict[str, Any]) -> Tuple[str, float, float, str]:
+    paper = str(payload.get("paper") or "a4").strip() or "a4"
+    raw_w = payload.get("paper_w_mm")
+    raw_h = payload.get("paper_h_mm")
+    pw_arg = float(raw_w) if raw_w not in (None, "") else None
+    ph_arg = float(raw_h) if raw_h not in (None, "") else None
+    w_mm, h_mm = resolve_paper_dimensions(paper, pw_arg, ph_arg)
+
+    if paper in PAPER_SIZES:
+        def_w, def_h = PAPER_SIZES[paper]
+        if abs(w_mm - def_w) < 0.05 and abs(h_mm - def_h) < 0.05:
+            return paper, w_mm, h_mm, paper
+        base_slug = paper
+    else:
+        raw_label = str(payload.get("paper_label") or paper)
+        if raw_label.startswith("custom:"):
+            raw_label = raw_label[len("custom:"):]
+        base_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_label).strip("_").lower() or "custom"
+    slug = f"{base_slug}_{_fmt_mm(w_mm)}x{_fmt_mm(h_mm)}mm"
+    return paper, w_mm, h_mm, slug
 
 
 @router.get("/progress")
@@ -117,7 +161,10 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
             source_dir = cand
 
     face = payload.get("face", "fronts")
-    paper = payload.get("paper", "a4")
+    try:
+        paper, paper_w_mm, paper_h_mm, _ = _extract_paper_params(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     landscape = bool(payload.get("landscape", False))
     cut = payload.get("cut", "corners")
     cut_faces = payload.get("cut_faces", "both")
@@ -164,13 +211,15 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
                 bleed_mm=bleed_mm,
                 card_counts=card_counts,
                 root_dir=root_dir,
+                paper_w_mm=paper_w_mm,
+                paper_h_mm=paper_h_mm,
             ),
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     buf = io.BytesIO()
-    sheets[0].save(buf, format="PNG")
+    sheets[0].save(buf, format="PNG", compress_level=1)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return {
         "image_data_url": f"data:image/png;base64,{b64}",
@@ -178,22 +227,32 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
     }
 
 
+def _bad_request(detail: str) -> HTTPException:
+    print(f"[deck/generate] 400 Bad Request: {detail}", flush=True)
+    return HTTPException(status_code=400, detail=detail)
+
+
 @router.post("/generate")
 async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     root_dir = (payload.get("root_dir") or "").strip()
     raw_source = (payload.get("source_folder") or "").strip()
     if not root_dir or not os.path.isdir(root_dir):
-        raise HTTPException(status_code=400, detail="Debe haber un proyecto activo (root_dir).")
+        raise _bad_request(f"Debe haber un proyecto activo (root_dir): {root_dir!r}")
 
     paths = ensure_workspace_subdirs(root_dir)
     source_dir = resolve_project_path(root_dir, raw_source, allow_dir=True) or raw_source
-    if not source_dir:
+    if not source_dir or (not os.path.isdir(source_dir) and raw_source.replace("\\", "/").lower().endswith("cards/fronts")):
         source_dir = paths["fronts"]
     if not os.path.isdir(source_dir):
-        raise HTTPException(status_code=400, detail=f"Carpeta de origen no encontrada: {source_dir}")
+        raise _bad_request(f"Carpeta de origen no encontrada: {source_dir}")
 
-    face = payload.get("face", "fronts")
-    paper = payload.get("paper", "a4")
+    face = str(payload.get("face") or "fronts").strip().lower()
+    if face not in ("fronts", "backs", "both"):
+        raise _bad_request(f"Invalid face to export: {face}")
+    try:
+        paper, paper_w_mm, paper_h_mm, paper_slug = _extract_paper_params(payload)
+    except ValueError as exc:
+        raise _bad_request(str(exc))
     landscape = bool(payload.get("landscape", False))
     cut = payload.get("cut", "corners")
     cut_faces = payload.get("cut_faces", "both")
@@ -211,9 +270,10 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     dfc_as_backs = bool(payload.get("dfc_backs"))
     back_offset_mm = (payload.get("back_offset_x", 0.0), payload.get("back_offset_y", 0.0))
     bleed_mm = float(payload.get("bleed_mm", 0.0) or 0.0)
+    combined_duplex = bool(payload.get("combined_duplex", False))
     collision_mode = payload.get("collision_mode")  # None | "check" | "overwrite" | "version"
 
-    export_base_name = f"{face}_{paper}"
+    export_base_name = f"{face}_{paper_slug}"
     if collision_mode in (None, "check"):
         col_info = check_dir_collision(paths["sheets"], export_base_name)
         if col_info["collision"]:
@@ -222,52 +282,131 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     dest_dir = resolve_collision_target(paths["sheets"], export_base_name, collision_mode or "version")
     _reset_progress("Iniciando generación de hojas...", percent=3)
 
+    paired_backs_dir = os.path.join(root_dir, "cards", "backs") if root_dir else None
+    common_kwargs = dict(
+        source_dir=source_dir,
+        paper=paper,
+        paper_w_mm=paper_w_mm,
+        paper_h_mm=paper_h_mm,
+        landscape=landscape,
+        cut=cut,
+        cut_faces=cut_faces,
+        color=color,
+        thickness=thickness,
+        mark_len=mark_len,
+        card_spacing=card_spacing,
+        duplex_flip=duplex_flip,
+        preview=False,
+        export_dpi=export_dpi,
+        card_scales=card_scales,
+        generic_back_path=generic_back,
+        custom_backs=custom_backs,
+        dfc_pairs=dfc_pairs,
+        dfc_as_backs=dfc_as_backs,
+        paired_backs_dir=paired_backs_dir,
+        back_offset_mm=back_offset_mm,
+        bleed_mm=bleed_mm,
+        card_counts=card_counts,
+        root_dir=root_dir,
+    )
+
     loop = asyncio.get_running_loop()
+    pdf_paths: List[str] = []
+    fronts_pdf_path: Optional[str] = None
+    backs_pdf_path: Optional[str] = None
+    duplex_pdf_path: Optional[str] = None
     try:
-        sheets, meta = await loop.run_in_executor(
-            None,
-            lambda: build_deck_sheets(
-                source_dir=source_dir,
-                face=face,
-                paper=paper,
-                landscape=landscape,
-                cut=cut,
-                cut_faces=cut_faces,
-                color=color,
-                thickness=thickness,
-                mark_len=mark_len,
-                card_spacing=card_spacing,
-                duplex_flip=duplex_flip,
-                preview=False,
-                export_dpi=export_dpi,
-                card_scales=card_scales,
-                generic_back_path=generic_back,
-                custom_backs=custom_backs,
-                dfc_pairs=dfc_pairs,
-                dfc_as_backs=dfc_as_backs,
-                paired_backs_dir=os.path.join(root_dir, "cards", "backs") if root_dir else None,
-                back_offset_mm=back_offset_mm,
-                bleed_mm=bleed_mm,
-                card_counts=card_counts,
-                root_dir=root_dir,
-                progress_cb=_set_progress,
-            ),
-        )
-        _PROGRESS_STATE.update({"percent": 90, "message": f"Guardando PDF final ({len(sheets)} hoja(s))...", "done": False})
-        pdf_name = f"deckgen_{face}_{paper}.pdf"
-        pdf_path = await loop.run_in_executor(
-            None, lambda: build_pdf(sheets, dest_dir, filename=pdf_name, dpi=export_dpi)
-        )
+        if face == "both":
+            shared_cache: Dict[Optional[str], Any] = {}
+            front_sheets, front_meta = await loop.run_in_executor(
+                None,
+                lambda: build_deck_sheets(
+                    face="fronts",
+                    progress_cb=_make_ranged_progress(4, 44, "[Fronts] "),
+                    shared_render_cache=shared_cache,
+                    **common_kwargs,
+                ),
+            )
+            back_sheets, back_meta = await loop.run_in_executor(
+                None,
+                lambda: build_deck_sheets(
+                    face="backs",
+                    progress_cb=_make_ranged_progress(46, 85, "[Backs] "),
+                    shared_render_cache=shared_cache,
+                    **common_kwargs,
+                ),
+            )
+            shared_cache.clear()
+            _PROGRESS_STATE.update({"percent": 88, "message": f"Guardando PDF de Fronts ({len(front_sheets)} hoja(s))...", "done": False})
+            fronts_name = f"deckgen_fronts_{paper_slug}.pdf"
+            fronts_pdf_path = await loop.run_in_executor(
+                None, lambda: build_pdf(front_sheets, dest_dir, filename=fronts_name, dpi=export_dpi)
+            )
+            pdf_paths.append(fronts_pdf_path)
+
+            _PROGRESS_STATE.update({"percent": 94, "message": f"Guardando PDF de Backs ({len(back_sheets)} hoja(s))...", "done": False})
+            backs_name = f"deckgen_backs_{paper_slug}.pdf"
+            backs_pdf_path = await loop.run_in_executor(
+                None, lambda: build_pdf(back_sheets, dest_dir, filename=backs_name, dpi=export_dpi)
+            )
+            pdf_paths.append(backs_pdf_path)
+
+            if combined_duplex:
+                _PROGRESS_STATE.update({"percent": 97, "message": "Guardando PDF dúplex intercalado (Front/Back)...", "done": False})
+                interleaved = []
+                max_len = max(len(front_sheets), len(back_sheets))
+                for idx in range(max_len):
+                    if idx < len(front_sheets):
+                        interleaved.append(front_sheets[idx])
+                    if idx < len(back_sheets):
+                        interleaved.append(back_sheets[idx])
+                duplex_name = f"deckgen_duplex_{paper_slug}.pdf"
+                duplex_pdf_path = await loop.run_in_executor(
+                    None, lambda: build_pdf(interleaved, dest_dir, filename=duplex_name, dpi=export_dpi)
+                )
+                pdf_paths.append(duplex_pdf_path)
+
+            meta = {
+                **front_meta,
+                "backs_total_pages": back_meta.get("total_pages"),
+                "exported_faces": ["fronts", "backs"],
+            }
+            pdf_path = duplex_pdf_path or fronts_pdf_path
+        else:
+            sheets, meta = await loop.run_in_executor(
+                None,
+                lambda: build_deck_sheets(
+                    face=face,
+                    progress_cb=_set_progress,
+                    **common_kwargs,
+                ),
+            )
+            _PROGRESS_STATE.update({"percent": 90, "message": f"Guardando PDF final ({len(sheets)} hoja(s))...", "done": False})
+            pdf_name = f"deckgen_{face}_{paper_slug}.pdf"
+            pdf_path = await loop.run_in_executor(
+                None, lambda: build_pdf(sheets, dest_dir, filename=pdf_name, dpi=export_dpi)
+            )
+            pdf_paths.append(pdf_path)
+            if face == "fronts":
+                fronts_pdf_path = pdf_path
+            else:
+                backs_pdf_path = pdf_path
+
         _PROGRESS_STATE.update({"percent": 100, "message": "Completado", "done": True})
     except Exception as exc:
         _PROGRESS_STATE.update({"percent": 0, "message": f"Error: {exc}", "done": True})
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise _bad_request(str(exc))
 
     return {
         "status": "ok",
+        "face": face,
         "pdf_path": pdf_path,
+        "pdf_paths": pdf_paths,
+        "fronts_pdf_path": fronts_pdf_path,
+        "backs_pdf_path": backs_pdf_path,
+        "duplex_pdf_path": duplex_pdf_path,
         "dest_dir": dest_dir,
-        "download_url": f"/api/deck/download?path={urllib.parse.quote(pdf_path)}",
+        "download_url": f"/api/deck/download?path={urllib.parse.quote(pdf_path)}" if pdf_path else None,
         "meta": meta,
     }
 
@@ -288,7 +427,11 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
     from PIL import Image, ImageOps
     from core.sheets import back_offset_px, generate_sheets, sheet_geometry
 
-    paper = payload.get("paper", "a4")
+    try:
+        paper, paper_w_mm, paper_h_mm, _ = _extract_paper_params(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    paper_size_mm = (paper_w_mm, paper_h_mm)
     landscape = bool(payload.get("landscape", False))
     cut = payload.get("cut", "corners")
     cut_faces = payload.get("cut_faces", "both")
@@ -305,7 +448,9 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
     dpi = int(payload.get("dpi", 150) or 150)
     dpi = max(100, min(300, dpi))
 
-    cols, rows, paper_px, card_px, _, _, _ = sheet_geometry(paper, landscape, dpi, card_spacing)
+    cols, rows, paper_px, card_px, _, _, _ = sheet_geometry(
+        paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
+    )
     n_slots = cols * rows
     # Distinct solid-color slot markers so both grid geometry AND slot-to-slot duplex pairing are verified
     probe_cards = [
@@ -316,12 +461,12 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
     front_sheet = generate_sheets(
         probe_cards, paper, landscape, dpi, cut, color, thickness, mark_len,
         card_spacing=card_spacing, is_back=False, duplex_flip=duplex_flip,
-        bleed_mm=bleed_mm,
+        bleed_mm=bleed_mm, paper_size_mm=paper_size_mm,
     )[0]
     back_sheet = generate_sheets(
         probe_cards, paper, landscape, dpi, cut, color, thickness, mark_len,
         card_spacing=card_spacing, is_back=True, duplex_flip=duplex_flip,
-        back_offset_mm=back_offset_mm, bleed_mm=bleed_mm,
+        back_offset_mm=back_offset_mm, bleed_mm=bleed_mm, paper_size_mm=paper_size_mm,
     )[0]
 
     # Apply physical duplex flip (mirror X) to Back sheet before subtracting matrices
@@ -359,15 +504,26 @@ async def api_deck_verify_alignment(payload: Dict[str, Any] = Body(...)):
     }
 
 
-def _draw_calibration_sheet(paper: str, landscape: bool, card_spacing: float, dpi: int, marker: str, is_back: bool = False):
+def _draw_calibration_sheet(
+    paper: str,
+    landscape: bool,
+    card_spacing: float,
+    dpi: int,
+    marker: str,
+    is_back: bool = False,
+    paper_size_mm: Optional[Tuple[float, float]] = None,
+):
     from PIL import Image, ImageDraw, ImageFont
     from core.sheets import sheet_geometry
 
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
-        paper, landscape, dpi, card_spacing
+        paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
     )
     W, H = paper_px
-    paper_w_mm, paper_h_mm = PAPER_SIZES[paper]
+    if paper_size_mm is not None:
+        paper_w_mm, paper_h_mm = resolve_paper_dimensions(paper, paper_size_mm[0], paper_size_mm[1])
+    else:
+        paper_w_mm, paper_h_mm = resolve_paper_dimensions(paper)
     if landscape:
         paper_w_mm, paper_h_mm = paper_h_mm, paper_w_mm
 
@@ -496,15 +652,21 @@ def _draw_calibration_sheet(paper: str, landscape: bool, card_spacing: float, dp
 @router.get("/calibration-sheet")
 async def api_deck_calibration_sheet(
     paper: str = "a4",
+    paper_w_mm: Optional[float] = None,
+    paper_h_mm: Optional[float] = None,
     landscape: bool = False,
     card_spacing: float = 0.0,
     dpi: int = 300,
 ):
     """Two-page duplex calibration PDF: card grid + millimeter ruler + (0,0) and +/- axis guides."""
-    paper = paper if paper in PAPER_SIZES else "a4"
+    try:
+        w_mm, h_mm = resolve_paper_dimensions(paper, paper_w_mm, paper_h_mm)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     dpi = max(150, min(600, int(dpi or 300)))
-    front = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "+", is_back=False)
-    back = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "o", is_back=True)
+    psize = (w_mm, h_mm)
+    front = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "+", is_back=False, paper_size_mm=psize)
+    back = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "o", is_back=True, paper_size_mm=psize)
     buf = io.BytesIO()
     front.save(buf, format="PDF", resolution=dpi, save_all=True, append_images=[back])
     buf.seek(0)
@@ -588,7 +750,7 @@ async def api_deck_project_cards(root_dir: str = Query(...), source_folder: str 
                 "path": fpath,
                 "rel_path": to_project_rel_path(root_dir, fpath),
                 "folder": folder_label,
-                "thumb_url": f"/api/deck/card-thumb?path={urllib.parse.quote(fpath)}",
+                "thumb_url": f"/api/deck/card-thumb?path={urllib.parse.quote(fpath)}&v={int(os.path.getmtime(fpath))}",
             })
     return {"cards": items}
 
@@ -638,4 +800,4 @@ async def api_deck_card_thumb(path: str = Query(...)):
         await loop.run_in_executor(None, _build)
 
     with open(thumb_path, "rb") as f:
-        return Response(content=f.read(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+        return Response(content=f.read(), media_type="image/png", headers={"Cache-Control": "no-cache"})

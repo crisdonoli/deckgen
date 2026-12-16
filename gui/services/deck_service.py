@@ -8,10 +8,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from PIL import Image
 
 from config import CARD_H_MM, CARD_W_MM, DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, PREVIEW_DPI, get_default_back_path
-from core.workspace import resolve_project_path
+from core.workspace import read_cards_text_light, read_deck_back_refs_light, resolve_project_path
 from core.pdf_build import IMAGE_EXTS, build_pdf, convert_images_folder_to_pdfs, image_to_standard_pdf
 from core.pdf_render import render_card_file_to_image
-from core.sheets import back_offset_px, draw_cut_lines_on_canvas, generate_base_sheets, generate_sheets, sheet_geometry
+from core.sheets import (
+    back_offset_px,
+    draw_cut_lines_on_canvas,
+    generate_base_sheets,
+    generate_sheets,
+    resolve_paper_dimensions,
+    sheet_geometry,
+)
 from services.card_project import build_card_project, load_project_file
 from utils.conversions import mm_to_px
 from utils.text import safe_card_filename
@@ -105,13 +112,8 @@ def dfc_back_pairs(root_dir: str) -> Dict[str, str]:
     Both faces must be in the project (the Card Builder adds them together, see
     extract_scryfall_card_payloads). Stems match the exported file names.
     """
-    state_path = os.path.join(root_dir or "", "state.json")
-    if not os.path.isfile(state_path):
-        return {}
-    try:
-        with open(state_path, "r", encoding="utf-8") as f:
-            cards = (json.load(f).get("card_builder") or {}).get("cards") or []
-    except (OSError, ValueError):
+    cards = read_cards_text_light(root_dir)
+    if not cards:
         return {}
     names = {c.get("name") for c in cards if isinstance(c, dict)}
     pairs = {}
@@ -124,18 +126,13 @@ def dfc_back_pairs(root_dir: str) -> Dict[str, str]:
 
 
 def card_copy_counts(root_dir: str) -> Dict[str, int]:
-    """{exported file stem: copy count} from state.json card_builder.cards.
+    """{exported file stem: copy count} from state/cards.json (or legacy state.json).
 
     Cards with count > 1 (e.g. x4 in a decklist) export a single PDF per unique card
     and are repeated N times on the Deck Generator sheets.
     """
-    state_path = os.path.join(root_dir or "", "state.json")
-    if not os.path.isfile(state_path):
-        return {}
-    try:
-        with open(state_path, "r", encoding="utf-8") as f:
-            cards = (json.load(f).get("card_builder") or {}).get("cards") or []
-    except (OSError, ValueError):
+    cards = read_cards_text_light(root_dir)
+    if not cards:
         return {}
 
     counts: Dict[str, int] = {}
@@ -149,12 +146,6 @@ def card_copy_counts(root_dir: str) -> Dict[str, int]:
 
         stems = set()
         pid = str(c.get("project_id") or c.get("id") or "").strip()
-        if pid:
-            proj = load_project_file(pid, root_dir=root_dir)
-            if isinstance(proj, dict) and proj.get("name"):
-                stems.add(safe_card_filename(str(proj["name"])))
-            stems.add(safe_card_filename(pid))
-
         cname = str(c.get("name") or "").strip()
         if cname:
             stems.add(safe_card_filename(cname))
@@ -167,6 +158,14 @@ def card_copy_counts(root_dir: str) -> Dict[str, int]:
             first = str(face_names[0] or "").strip()
             if first:
                 stems.add(safe_card_filename(first))
+
+        if pid:
+            stems.add(safe_card_filename(pid))
+            # Only hit disk for the project JSON if state.json lacked a card name
+            if not cname:
+                proj = load_project_file(pid, root_dir=root_dir)
+                if isinstance(proj, dict) and proj.get("name"):
+                    stems.add(safe_card_filename(str(proj["name"])))
 
         for stem in stems:
             counts[stem] = counts.get(stem, 0) + qty
@@ -199,9 +198,12 @@ def build_deck_sheets(
     card_counts: Optional[Dict[str, int]] = None,
     root_dir: Optional[str] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    paper_w_mm: Optional[float] = None,
+    paper_h_mm: Optional[float] = None,
+    shared_render_cache: Optional[Dict[Optional[str], Image.Image]] = None,
 ) -> Tuple[List[Image.Image], Dict[str, Any]]:
-    if paper not in PAPER_SIZES:
-        raise ValueError(f"Invalid paper size: {paper}")
+    base_w_mm, base_h_mm = resolve_paper_dimensions(paper, paper_w_mm, paper_h_mm)
+    paper_size_mm = (base_w_mm, base_h_mm)
     if face not in ("fronts", "backs"):
         raise ValueError(f"Invalid face: {face}")
     if cut not in ("none", "full", "corners"):
@@ -211,11 +213,8 @@ def build_deck_sheets(
     effective_cut = cut if (cut_faces == "both" or cut_faces == face) else "none"
 
     dpi = PREVIEW_DPI if preview else max(150, min(1200, int(export_dpi)))
-    paper_w_mm, paper_h_mm = PAPER_SIZES[paper]
-    if landscape:
-        paper_w_mm, paper_h_mm = paper_h_mm, paper_w_mm
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
-        paper, landscape, dpi, card_spacing
+        paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
     )
     sheet_capacity = cols * rows
 
@@ -267,29 +266,15 @@ def build_deck_sheets(
             expanded_fronts.extend([f] * copies)
         front_pdfs = expanded_fronts
 
-    state_cb_default_back = None
+    back_refs = read_deck_back_refs_light(root_dir)
+    state_cb_default_back = back_refs["cb_default_back"]
     state_cb_card_backs: Dict[str, str] = {}
-    state_dg_generic_back = None
-    state_dg_custom_backs: Dict[str, str] = {}
-    if root_dir:
-        state_path = os.path.join(root_dir, "state.json")
-        if os.path.isfile(state_path):
-            try:
-                with open(state_path, "r", encoding="utf-8") as sf:
-                    raw_state = json.load(sf)
-                cb_sec = raw_state.get("card_builder") or {}
-                state_cb_default_back = cb_sec.get("default_back")
-                for c_item in cb_sec.get("cards") or []:
-                    if isinstance(c_item, dict) and c_item.get("custom_back"):
-                        c_stem = safe_card_filename(str(c_item.get("name") or c_item.get("project_id") or c_item.get("id") or ""))
-                        if c_stem:
-                            state_cb_card_backs[c_stem] = str(c_item["custom_back"])
-                dg_sec = raw_state.get("deck_generator") or {}
-                state_dg_generic_back = dg_sec.get("generic_back")
-                if isinstance(dg_sec.get("custom_backs"), dict):
-                    state_dg_custom_backs = dict(dg_sec["custom_backs"])
-            except (OSError, ValueError):
-                pass
+    for raw_key, cb_val in (back_refs.get("cb_card_backs") or {}).items():
+        c_stem = safe_card_filename(str(raw_key))
+        if c_stem:
+            state_cb_card_backs[c_stem] = cb_val
+    state_dg_generic_back = back_refs["dg_generic_back"]
+    state_dg_custom_backs: Dict[str, str] = dict(back_refs.get("dg_custom_backs") or {})
 
     merged_custom_map = {**state_dg_custom_backs, **custom_map}
     g_back = (
@@ -355,31 +340,32 @@ def build_deck_sheets(
     slice_files = files_list[start_idx : start_idx + sheet_capacity] if preview else files_list
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        rendered_cache: Dict[Optional[str], Image.Image] = {}
-        if any(p is None for p in slice_files):
+        rendered_cache: Dict[Optional[str], Image.Image] = shared_render_cache if shared_render_cache is not None else {}
+        if any(p is None for p in slice_files) and None not in rendered_cache:
             blank_w = mm_to_px(CARD_W_MM, dpi)
             blank_h = mm_to_px(CARD_H_MM, dpi)
             rendered_cache[None] = Image.new("RGB", (blank_w, blank_h), (255, 255, 255))
 
-        unique_files = [p for p in dict.fromkeys(slice_files) if p is not None]
-        max_workers = 4 if dpi >= 600 else 8
-        workers = min(max_workers, os.cpu_count() or 1)
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {
-                executor.submit(render_card_file_to_image, fp, dpi, tmp_dir): fp
-                for fp in unique_files
-            }
-            done_count = 0
-            for fut in as_completed(futures):
-                fp = futures[fut]
-                rendered_cache[fp] = fut.result()
-                done_count += 1
-                if progress_cb:
-                    progress_cb(done_count, len(unique_files), f"Renderizando cartas ({done_count}/{len(unique_files)})...")
+        unique_files = [p for p in dict.fromkeys(slice_files) if p is not None and p not in rendered_cache]
+        if unique_files:
+            max_workers = 4 if dpi >= 600 else 8
+            workers = min(len(unique_files), max_workers, os.cpu_count() or 1)
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {
+                    executor.submit(render_card_file_to_image, fp, dpi, tmp_dir): fp
+                    for fp in unique_files
+                }
+                done_count = 0
+                for fut in as_completed(futures):
+                    fp = futures[fut]
+                    rendered_cache[fp] = fut.result()
+                    done_count += 1
+                    if progress_cb:
+                        progress_cb(done_count, len(unique_files), f"Renderizando cartas ({done_count}/{len(unique_files)})...")
 
         images = [rendered_cache[fp] for fp in slice_files]
         if progress_cb:
-            progress_cb(len(unique_files), max(1, len(unique_files)), f"Componiendo {total_pages} hoja(s) de impresión...")
+            progress_cb(max(1, len(unique_files)), max(1, len(unique_files)), f"Componiendo {total_pages} hoja(s) de impresión...")
         sheets = generate_sheets(
             images,
             paper,
@@ -396,6 +382,7 @@ def build_deck_sheets(
             global_start_index=start_idx,
             back_offset_mm=back_offset_mm,
             bleed_mm=bleed_mm,
+            paper_size_mm=paper_size_mm,
         )
 
     front_of = {back: front for front, back in dfc_pairs.items()}
@@ -459,6 +446,8 @@ def build_deck_sheets(
         "total_cards": total_cards,
         "cols": cols,
         "rows": rows,
+        "paper_w_mm": base_w_mm,
+        "paper_h_mm": base_h_mm,
         "did_background_convert": did_bg_convert,
         "slots": slots_meta,
     }

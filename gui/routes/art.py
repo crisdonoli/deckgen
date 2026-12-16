@@ -5,7 +5,7 @@ import re
 import urllib.parse
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import Response
 from PIL import Image
 
@@ -27,6 +27,21 @@ async def api_art_stats():
 async def api_art_lookup(name: str = Query(...)):
     matches = art_index.lookup_exact(name)
     return {"name": name, "results": matches, "count": len(matches)}
+
+
+@router.post("/lookup-batch")
+async def api_art_lookup_batch(payload: dict = Body(...)):
+    names = payload.get("names") or []
+    results = {}
+    for raw_name in names:
+        name = str(raw_name or "").strip()
+        if not name or name in results:
+            continue
+        matches = art_index.lookup_exact(name)
+        if not matches and " // " in name:
+            matches = art_index.lookup_exact(name.split(" // ")[0].strip())
+        results[name] = matches[0] if matches else None
+    return {"results": results}
 
 
 @router.get("/search")
@@ -199,6 +214,47 @@ def _crop_art_box_bytes(raw_bytes: bytes) -> bytes:
         buf = io.BytesIO()
         cropped.save(buf, format="JPEG", quality=93)
         return buf.getvalue()
+
+
+def resolve_proxy_image_path(url: str, crop_art: bool = False, trim_bleed: bool = False):
+    """Return a local cached image path for an /api/art/proxy URL, applying crop_art/trim_bleed if needed."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    cache_key_src = f"{url}|crop_art={int(bool(crop_art))}|trim_bleed={int(bool(trim_bleed))}"
+    key = hashlib.sha256(cache_key_src.encode("utf-8")).hexdigest()
+    cache_path = os.path.join(_IMG_CACHE_DIR, key)
+    meta_path = cache_path + ".mime"
+    if os.path.isfile(cache_path):
+        return cache_path
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True, transport=httpx.HTTPTransport(local_address="0.0.0.0", retries=2)) as client:
+            resp = client.get(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                    "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+                    "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+                },
+            )
+        if resp.status_code != 200 or not resp.content:
+            return None
+        content = resp.content
+        ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+        if crop_art:
+            content = _crop_art_box_bytes(content)
+            ctype = "image/jpeg"
+        elif trim_bleed:
+            content = _trim_mpc_bleed_bytes(content)
+            ctype = "image/jpeg"
+        os.makedirs(_IMG_CACHE_DIR, exist_ok=True)
+        with open(cache_path, "wb") as cf:
+            cf.write(content)
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            mf.write(ctype)
+        return cache_path
+    except Exception:
+        return None
 
 
 @router.get("/proxy")

@@ -75,29 +75,21 @@ try {{
 """
 
 
-def _file_digest(file_path: str) -> str:
-    hasher = hashlib.sha256()
-    with open(file_path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-
 def _cached_png_path(file_path: str, dpi: int) -> str:
-    key = hashlib.sha256(f"{_file_digest(file_path)}\x00{dpi}".encode()).hexdigest()
+    abs_p = os.path.abspath(file_path)
+    st = os.stat(abs_p)
+    key = hashlib.sha256(f"{abs_p}\x00{st.st_size}\x00{st.st_mtime_ns}\x00{dpi}".encode("utf-8")).hexdigest()
     return os.path.join(RENDER_CACHE_DIR, f"{key}.png")
 
 
-def _store_in_cache(src_path: str, cache_path: str) -> None:
+def _store_image_in_cache(img: Image.Image, cache_path: str) -> None:
     os.makedirs(RENDER_CACHE_DIR, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=RENDER_CACHE_DIR, suffix=".tmp")
     os.close(fd)
     try:
-        shutil.copyfile(src_path, tmp_path)
+        img.save(tmp_path, format="PNG", compress_level=1)
         os.replace(tmp_path, cache_path)
     except PermissionError:
-        # On Windows, concurrent reads/writes to the same content-addressed cache file
-        # can raise PermissionError on os.replace; safe to skip if already populated.
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -150,7 +142,49 @@ def _render_pdf_with_winrt(file_path: str, out_path: str, target_w: int, target_
         raise RuntimeError(f"Windows PDF renderer failed for {os.path.basename(file_path)}: {err}")
 
 
-def _render_pdf_to_png(file_path: str, out_prefix: str, out_path: str, target_w: int, target_h: int) -> None:
+def _render_pdf_to_pil(file_path: str, tmp_dir: str, target_w: int, target_h: int) -> Image.Image:
+    # 1. PyMuPDF (fitz): fastest C rasterizer, returns raw RGB bytes in memory with zero PNG roundtrip.
+    try:
+        import fitz
+    except ImportError:
+        fitz = None
+
+    if fitz is not None:
+        with _PDF_RENDER_LOCK:
+            with fitz.open(file_path) as doc:
+                page = doc[0]
+                rect = page.rect
+                sx = target_w / max(1.0, rect.width)
+                sy = target_h / max(1.0, rect.height)
+                pix = page.get_pixmap(matrix=fitz.Matrix(sx, sy), alpha=False)
+                raw_samples = bytes(pix.samples)
+                pw, ph = pix.width, pix.height
+        return Image.frombytes("RGB", (pw, ph), raw_samples)
+
+    # 2. pypdfium2 in-memory PIL conversion (serialized: PDFium is not thread-safe).
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        pdfium = None
+
+    if pdfium is not None:
+        with _PDF_RENDER_LOCK:
+            doc = pdfium.PdfDocument(file_path)
+            try:
+                page = doc[0]
+                scale = max(target_w / max(1.0, page.get_width()), target_h / max(1.0, page.get_height()))
+                bitmap = page.render(scale=scale)
+                pil_img = _to_rgb_on_white(bitmap.to_pil())
+            finally:
+                doc.close()
+        return pil_img
+
+    # 3. External CLI / WinRT fallbacks writing to tmp_dir
+    base = os.path.splitext(os.path.basename(file_path))[0]
+    safe_base = re.sub(r"[^a-zA-Z0-9_\-]", "_", base)
+    out_prefix = os.path.join(tmp_dir, f"{safe_base}_{target_w}x{target_h}_{os.getpid()}_{threading.get_ident()}")
+    out_path = out_prefix + ".png"
+
     if shutil.which("pdftoppm"):
         cmd = [
             "pdftoppm",
@@ -165,52 +199,17 @@ def _render_pdf_to_png(file_path: str, out_prefix: str, out_path: str, target_w:
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.run(cmd, **kwargs)
-        return
-
-    # Try pypdfium2 (serialized: PDFium is not thread-safe across ThreadPoolExecutor workers)
-    try:
-        import pypdfium2 as pdfium
-    except ImportError:
-        pdfium = None
-
-    if pdfium is not None:
-        with _PDF_RENDER_LOCK:
-            doc = pdfium.PdfDocument(file_path)
-            try:
-                page = doc[0]
-                scale = max(target_w / max(1.0, page.get_width()), target_h / max(1.0, page.get_height()))
-                bitmap = page.render(scale=scale)
-                pil_img = _to_rgb_on_white(bitmap.to_pil())
-                pil_img.save(out_path, format="PNG")
-            finally:
-                doc.close()
-        return
-
-    # Try PyMuPDF (fitz) if installed
-    try:
-        import fitz
-    except ImportError:
-        fitz = None
-
-    if fitz is not None:
-        with _PDF_RENDER_LOCK:
-            with fitz.open(file_path) as doc:
-                page = doc[0]
-                rect = page.rect
-                sx = target_w / max(1.0, rect.width)
-                sy = target_h / max(1.0, rect.height)
-                pix = page.get_pixmap(matrix=fitz.Matrix(sx, sy), alpha=False)
-                pix.save(out_path)
-        return
-
-    # Windows-only zero-dependency fallback using built-in WinRT PDF renderer
-    if sys.platform == "win32":
+    elif sys.platform == "win32":
         _render_pdf_with_winrt(file_path, out_path, target_w, target_h)
-        return
+    else:
+        raise RuntimeError(
+            "No PDF renderer available. Install PyMuPDF, pypdfium2, or poppler (pdftoppm)."
+        )
 
-    raise RuntimeError(
-        "No PDF renderer available. Install poppler (pdftoppm), pypdfium2, or PyMuPDF."
-    )
+    if not os.path.exists(out_path):
+        raise RuntimeError(f"Failed to render PDF to PNG: {file_path}")
+    with Image.open(out_path) as rendered:
+        return _to_rgb_on_white(rendered)
 
 
 def render_card_file_to_image(file_path: str, dpi: int, tmp_dir: str) -> Image.Image:
@@ -229,20 +228,12 @@ def render_card_file_to_image(file_path: str, dpi: int, tmp_dir: str) -> Image.I
     if os.path.exists(cache_path):
         with Image.open(cache_path) as cached:
             img = _to_rgb_on_white(cached)
-    else:
-        base = os.path.splitext(os.path.basename(file_path))[0]
-        safe_base = re.sub(r"[^a-zA-Z0-9_\-]", "_", base)
-        out_prefix = os.path.join(tmp_dir, f"{safe_base}_{dpi}_{os.getpid()}_{threading.get_ident()}")
-        out_path = out_prefix + ".png"
+        if img.size != (target_w, target_h):
+            img = img.resize((target_w, target_h), Image.LANCZOS)
+        return img
 
-        _render_pdf_to_png(file_path, out_prefix, out_path, target_w, target_h)
-
-        if not os.path.exists(out_path):
-            raise RuntimeError(f"Failed to render PDF to PNG: {file_path}")
-        _store_in_cache(out_path, cache_path)
-        with Image.open(out_path) as rendered:
-            img = _to_rgb_on_white(rendered)
-
+    img = _render_pdf_to_pil(file_path, tmp_dir, target_w, target_h)
     if img.size != (target_w, target_h):
         img = img.resize((target_w, target_h), Image.LANCZOS)
+    _store_image_in_cache(img, cache_path)
     return img

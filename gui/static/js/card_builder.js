@@ -37,7 +37,7 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=70';
+} from './modules/layer_manager.js?v=71';
 import { QuickEditor } from './modules/quick_editor.js?v=10';
 
 initThemeAndNavbar('card-builder');
@@ -101,7 +101,10 @@ function toSameOriginUrl(src) {
   if (/^https?:\/\//i.test(s)) {
     return `/api/art/proxy?url=${encodeURIComponent(s)}`;
   }
-  if (/^\/(api|static|assets)\//i.test(s) || /^[a-z][a-z0-9+.-]*:/i.test(s)) {
+  if (/^\/?(api|static|assets)\//i.test(s)) {
+    return s.startsWith('/') ? s : `/${s}`;
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) {
     return s;
   }
   const rootDir = getActiveRootDir() || '';
@@ -136,7 +139,14 @@ async function uploadCroppedArt(dataUrl) {
 }
 
 function encodeAssetPath(relPath) {
-  return '/assets/' + relPath.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+  const raw = String(relPath || '').trim();
+  if (!raw) return '';
+  if (/^(data:|blob:|https?:\/\/)/i.test(raw)) return raw;
+  const cleaned = raw.replace(/^\/+assets\/+assets\//i, '/assets/');
+  if (/^\/?(api|static|assets)\//i.test(cleaned)) {
+    return cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+  }
+  return '/assets/' + cleaned.replace(/^\/+/, '').split('/').map((seg) => encodeURIComponent(seg)).join('/');
 }
 
 function ensureCardBuilderState() {
@@ -212,9 +222,17 @@ function faceEditsSnapshot(card, face) {
 
 function applyFaceSnapshot(target, snap, face) {
   if (!target || !snap) return false;
+  const prevLayout = (target.layout && typeof target.layout === 'object') ? target.layout : null;
   const { template, ...fields } = JSON.parse(JSON.stringify(snap));
   Object.assign(target, fields);
   if (face && template) face.template = template;
+  if (face || prevLayout) {
+    const baseLayout = face
+      ? buildLayoutFromProjectFace(face)
+      : (prevLayout || {});
+    const snapLayout = (target.layout && typeof target.layout === 'object') ? target.layout : {};
+    target.layout = { ...baseLayout, ...snapLayout };
+  }
   if (face) syncProjectFaceFromCard(target, face);
   return true;
 }
@@ -2376,7 +2394,7 @@ function renderLists() {
       row.className = 'cb-list-row';
       const thumbSrc = boardThumbSrc(card);
       row.innerHTML = `
-        <img class="cb-list-thumb" src="${thumbSrc}" alt="${card.name || ''}">
+        <img class="cb-list-thumb" src="${thumbSrc}" alt="${card.name || ''}" loading="lazy">
         <div style="flex:1; min-width:0;">
           <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
           <div style="font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${card.type_line || ''}</div>
@@ -2458,10 +2476,13 @@ function renderLists() {
       const item = document.createElement('div');
       item.className = 'cb-grid-item';
       const thumbSrc = boardThumbSrc(card);
+      const thumbHtml = thumbSrc
+        ? `<img class="cb-grid-thumb" src="${thumbSrc}" alt="${card.name || ''}" loading="lazy">`
+        : `<div class="cb-grid-thumb" style="display:flex; align-items:center; justify-content:center; color:var(--text-muted); font-size:11px; background:#16181d;">No image</div>`;
       item.innerHTML = `
         <button type="button" class="cb-grid-dup-btn" title="Duplicate card (independent copy)" aria-label="Duplicate card">⧉</button>
         <button type="button" class="cb-grid-del-btn" title="Remove card from board" aria-label="Remove card">✕</button>
-        <img class="cb-grid-thumb" src="${thumbSrc}" alt="${card.name || ''}">
+        ${thumbHtml}
         <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
         <div class="row-between" style="font-size:11px; color:var(--text-muted);">
           <span>×${card.count || 1}</span>
@@ -3005,13 +3026,32 @@ async function openDetail(cardId) {
   };
   await ensureSymbolsCatalog();
 
-  if (!card.project_id && (card.official_name || card.original_name || card.name)) {
+  if (card.project_id) {
+    try {
+      const rdir = getActiveRootDir() || '';
+      const q = rdir ? `?root_dir=${encodeURIComponent(rdir)}` : '';
+      const resp = await fetch(`/api/card-builder/project/${encodeURIComponent(card.project_id)}${q}`);
+      if (resp.ok) {
+        const project = await resp.json();
+        state.project = project;
+        state.faceIndex = project.faces?.[0]?.face_index ?? 0;
+        syncProjectFaceSelect();
+        await showProjectFace(state.faceIndex);
+        requestAnimationFrame(centerStageOnOpen);
+        return;
+      }
+    } catch {}
+  }
+
+  // Project JSON missing or not yet created: try Scryfall import first (preserves faces_ui edits via showProjectFace).
+  const lookupName = card.official_name || card.original_name || card.name;
+  if (lookupName) {
     try {
       const impResp = await fetch('/api/card-builder/import-scryfall', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: card.official_name || card.original_name || card.name,
+          name: lookupName,
           set: card.set || '',
           root_dir: getActiveRootDir(),
         }),
@@ -3030,21 +3070,23 @@ async function openDetail(cardId) {
     } catch {}
   }
 
-  if (card.project_id) {
-    try {
-      const rdir = getActiveRootDir() || '';
-      const q = rdir ? `?root_dir=${encodeURIComponent(rdir)}` : '';
-      const resp = await fetch(`/api/card-builder/project/${encodeURIComponent(card.project_id)}${q}`);
-      if (resp.ok) {
-        const project = await resp.json();
-        state.project = project;
-        state.faceIndex = project.faces?.[0]?.face_index ?? 0;
-        syncProjectFaceSelect();
-        await showProjectFace(state.faceIndex);
-        requestAnimationFrame(centerStageOnOpen);
-        return;
-      }
-    } catch {}
+  // Offline / custom card fallback: synthesize a valid project so renderProjectFace handles frames, PT box, and art cleanly.
+  if (quickEditor && typeof quickEditor._buildSyntheticProjectForCard === 'function') {
+    const pid = card.project_id || card.id || `proj_${Date.now().toString(36)}`;
+    card.project_id = pid;
+    const synthProj = quickEditor._buildSyntheticProjectForCard(card, pid);
+    state.project = synthProj;
+    state.faceIndex = synthProj.faces?.[0]?.face_index ?? 0;
+    syncProjectFaceSelect();
+    await showProjectFace(state.faceIndex);
+    requestAnimationFrame(centerStageOnOpen);
+    fetch(`/api/card-builder/project/${encodeURIComponent(pid)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: synthProj, root_dir: getActiveRootDir() }),
+    }).catch(() => {});
+    persistState(true);
+    return;
   }
 
   state.project = null;
@@ -4611,48 +4653,78 @@ function promptCardBuilderExportCollision(collisions) {
     const listEl = document.getElementById('cb-exp-col-list');
     const closeBtn = document.getElementById('cb-exp-col-close');
     const cancelBtn = document.getElementById('cb-exp-col-cancel');
+    const skipBtn = document.getElementById('cb-exp-col-skip');
     const overwriteBtn = document.getElementById('cb-exp-col-overwrite');
     const renameBtn = document.getElementById('cb-exp-col-rename');
     const autotagBtn = document.getElementById('cb-exp-col-autotag');
-    if (!modal || !listEl) return resolve({ mode: 'overwrite' });
+    if (!modal || !listEl) return resolve({ mode: 'overwrite', skip_ids: [] });
 
     listEl.innerHTML = '';
     const inputs = new Map();
+    const skipChecks = new Map();
     (collisions || []).forEach((col) => {
       const row = document.createElement('div');
       row.style.cssText = 'display:flex; flex-direction:column; gap:4px; padding:8px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2);';
       row.innerHTML = `
-        <div style="font-size:12px;"><strong>${col.name || col.stem}</strong> <span style="color:var(--text-muted);">(${col.stem})</span></div>
+        <div class="row-between" style="font-size:12px; gap:8px;">
+          <div><strong>${col.name || col.stem}</strong> <span style="color:var(--text-muted);">(${col.stem})</span></div>
+          <label class="row" style="gap:4px; font-size:11.5px; cursor:pointer; user-select:none;">
+            <input type="checkbox" class="cb-exp-col-skip-cb">
+            <span>Skip</span>
+          </label>
+        </div>
         <input type="text" class="input cb-exp-col-rename-input" value="${col.suggested_name || `${col.stem}_1`}" style="font-size:12px;" placeholder="New filename...">
       `;
-      const inp = row.querySelector('input');
+      const inp = row.querySelector('.cb-exp-col-rename-input');
+      const cb = row.querySelector('.cb-exp-col-skip-cb');
+      cb?.addEventListener('change', () => {
+        if (inp) inp.disabled = cb.checked;
+        row.style.opacity = cb.checked ? '0.6' : '1';
+      });
       inputs.set(col.project_id, inp);
+      skipChecks.set(col.project_id, cb);
       listEl.appendChild(row);
     });
+
+    const getCheckedSkips = () => {
+      const ids = [];
+      skipChecks.forEach((cb, pid) => {
+        if (cb?.checked) ids.push(pid);
+      });
+      return ids;
+    };
 
     const cleanup = (result) => {
       modal.classList.remove('open');
       closeBtn?.removeEventListener('click', onCancel);
       cancelBtn?.removeEventListener('click', onCancel);
+      skipBtn?.removeEventListener('click', onSkipAll);
       overwriteBtn?.removeEventListener('click', onOverwrite);
       renameBtn?.removeEventListener('click', onRename);
       autotagBtn?.removeEventListener('click', onAutotag);
       resolve(result);
     };
     const onCancel = () => cleanup(null);
-    const onOverwrite = () => cleanup({ mode: 'overwrite' });
-    const onAutotag = () => cleanup({ mode: 'auto_tag' });
+    const onSkipAll = () => cleanup({
+      mode: 'skip',
+      skip_ids: (collisions || []).map((c) => c.project_id).filter(Boolean),
+    });
+    const onOverwrite = () => cleanup({ mode: 'overwrite', skip_ids: getCheckedSkips() });
+    const onAutotag = () => cleanup({ mode: 'auto_tag', skip_ids: getCheckedSkips() });
     const onRename = () => {
+      const skipped = new Set(getCheckedSkips());
       const custom_names = {};
       inputs.forEach((inp, pid) => {
+        if (skipped.has(pid)) return;
         const val = (inp.value || '').trim();
         if (val) custom_names[pid] = val;
       });
-      cleanup({ mode: 'auto_tag', custom_names });
+      cleanup({ mode: 'auto_tag', custom_names, skip_ids: [...skipped] });
     };
 
     closeBtn?.addEventListener('click', onCancel);
     cancelBtn?.addEventListener('click', onCancel);
+    skipBtn?.addEventListener('click', onSkipAll);
     overwriteBtn?.addEventListener('click', onOverwrite);
     renameBtn?.addEventListener('click', onRename);
     autotagBtn?.addEventListener('click', onAutotag);
@@ -4662,28 +4734,114 @@ function promptCardBuilderExportCollision(collisions) {
 
 async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
   const rootDir = getActiveRootDir();
-  if (!rootDir) return showToast('Create or load a project on Home first.');
-
-  const projectIds = cards
-    .map((c) => c.project_id || c.id || state.project?.project_id)
-    .filter(Boolean);
-  if (!projectIds.length) {
-    if (state.project) return exportCard();
-    return showToast('No project cards available for export.');
+  if (!rootDir) {
+    showToast('Create or load a project on Home first.');
+    return { cancelled: true };
   }
 
-  setGlobalLoading(true, `Exporting ${projectIds.length} card(s)...`);
+  const allProjectIds = cards
+    .map((c) => c.project_id || c.id || state.project?.project_id)
+    .filter(Boolean);
+  if (!allProjectIds.length) {
+    if (state.project) {
+      await exportCard();
+      return { exportedCount: 1, skippedIds: [] };
+    }
+    showToast('No project cards available for export.');
+    return { cancelled: true };
+  }
+
+  setGlobalLoading(true, `Checking ${allProjectIds.length} card(s)...`);
   try {
     captureActiveFaceEdits();
-    // Describe each face as the preview draws it (frames, art, shapes and text). Double-faced
-    // cards send both faces: the server writes face 2 to cards/backs for the Deck Generator.
-    const frameSpecs = {};
-    for (const c of cards) {
+
+    // 1. Pre-check collisions BEFORE building expensive canvas frameSpecs so skipped cards cost 0ms.
+    let collisionMode = 'overwrite';
+    let customNames = {};
+    const skippedSet = new Set();
+
+    const checkResp = await fetch('/api/card-builder/export-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        root_dir: rootDir,
+        project_ids: allProjectIds,
+        frame_specs: {},
+        face,
+        export_format: format,
+        export_dpi: dpi,
+        collision_mode: 'check',
+      }),
+    });
+    const checkData = await checkResp.json().catch(() => ({}));
+    if (!checkResp.ok) {
+      showToast(checkData.detail || 'Error checking export collisions');
+      return { cancelled: true };
+    }
+    if (checkData.status === 'collision') {
+      setGlobalLoading(false);
+      const resolution = await promptCardBuilderExportCollision(checkData.collisions || []);
+      if (!resolution) return { cancelled: true };
+      collisionMode = resolution.mode || 'overwrite';
+      customNames = resolution.custom_names || {};
+      (resolution.skip_ids || []).forEach((id) => skippedSet.add(id));
+    }
+
+    const cardsToExport = cards.filter((c) => {
       const pid = c.project_id || c.id || state.project?.project_id;
-      if (!pid || frameSpecs[pid]) continue;
+      return pid && !skippedSet.has(pid);
+    });
+    const projectIds = cardsToExport
+      .map((c) => c.project_id || c.id || state.project?.project_id)
+      .filter(Boolean);
+
+    if (!projectIds.length) {
+      showToast(`Skipped ${skippedSet.size} existing card(s) — nothing new to export.`);
+      return {
+        exportedCount: 0,
+        skippedCount: skippedSet.size,
+        skippedIds: [...skippedSet],
+        skipExisting: collisionMode === 'skip',
+      };
+    }
+
+    setGlobalLoading(true, `Preparing ${projectIds.length} card(s) for export...`);
+
+    // 2. Batch-fetch all uncached project JSONs in a single request instead of N sequential GETs.
+    const openPid = state.project?.project_id || null;
+    const missingPids = [...new Set(projectIds.filter((pid) => pid !== openPid))];
+    const projectsById = new Map();
+    if (openPid && state.project) projectsById.set(openPid, state.project);
+    if (missingPids.length) {
       try {
-        const isOpen = pid === state.project?.project_id;
-        let project = isOpen ? state.project : null;
+        const batchResp = await fetch('/api/card-builder/projects/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_ids: missingPids, root_dir: rootDir }),
+        });
+        if (batchResp.ok) {
+          const batchData = await batchResp.json();
+          Object.entries(batchData.projects || {}).forEach(([pid, proj]) => {
+            if (proj) projectsById.set(pid, proj);
+          });
+        }
+      } catch (err) {
+        console.warn('[ExportBatch] Batch project load fallback:', err);
+      }
+    }
+
+    // 3. Build frameSpecs only for cards actually being exported.
+    const frameSpecs = {};
+    for (let i = 0; i < cardsToExport.length; i++) {
+      const c = cardsToExport[i];
+      const pid = c.project_id || c.id || openPid;
+      if (!pid || frameSpecs[pid]) continue;
+      if (cardsToExport.length > 4 && i % 4 === 0) {
+        setGlobalLoading(true, `Preparing cards (${i + 1}/${cardsToExport.length})...`);
+      }
+      try {
+        const isOpen = pid === openPid;
+        let project = projectsById.get(pid) || null;
         if (!project) {
           const pr = await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}?root_dir=${encodeURIComponent(rootDir)}`);
           if (pr.ok) project = await pr.json();
@@ -4694,13 +4852,10 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
           const idx = f.face_index ?? pos;
           let faceCard;
           if (isOpen && idx === state.faceIndex) {
-            // The face on screen: the live card object.
             faceCard = c;
           } else if (!c.faces_ui?.[String(idx)] && !isOpen && pos === 0) {
-            // Card saved before per-face edits existed (or edited on top-level without faces_ui[0]): use its fields for face 1.
             faceCard = c;
           } else {
-            // Project defaults for this face, then the edits saved for it (if any).
             faceCard = { id: pid, project_id: pid, set: project.set || c.set, count: c.count };
             syncCardWithProjectFace(faceCard, f, project);
             applyFaceSnapshot(faceCard, c.faces_ui?.[String(idx)], f);
@@ -4717,45 +4872,43 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         console.warn('[ExportBatch] Failed to build export spec for', pid, err);
       }
     }
-    const basePayload = {
-      root_dir: rootDir,
-      project_ids: projectIds,
-      frame_specs: frameSpecs,
-      face,
-      export_format: format,
-      export_dpi: dpi,
-    };
-    let resp = await fetch('/api/card-builder/export-batch', {
+
+    setGlobalLoading(true, `Rendering ${projectIds.length} card(s)...`);
+    const resp = await fetch('/api/card-builder/export-batch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...basePayload, collision_mode: 'check' }),
+      body: JSON.stringify({
+        root_dir: rootDir,
+        project_ids: projectIds,
+        frame_specs: frameSpecs,
+        face,
+        export_format: format,
+        export_dpi: dpi,
+        collision_mode: collisionMode === 'skip' ? 'skip' : collisionMode,
+        custom_names: customNames,
+      }),
     });
-    let data = await resp.json().catch(() => ({}));
-    if (resp.ok && data.status === 'collision') {
-      setGlobalLoading(false);
-      const resolution = await promptCardBuilderExportCollision(data.collisions || []);
-      if (!resolution) return;
-      setGlobalLoading(true, `Exporting ${projectIds.length} card(s)...`);
-      resp = await fetch('/api/card-builder/export-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...basePayload,
-          collision_mode: resolution.mode,
-          custom_names: resolution.custom_names || {},
-        }),
-      });
-      data = await resp.json().catch(() => ({}));
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data.detail || 'Error exporting cards');
+      return { cancelled: true };
     }
-    if (!resp.ok) return showToast(data.detail || 'Error exporting cards');
+    const totalSkipped = skippedSet.size + (data.skipped_count || 0);
     const backsNote = data.back_count ? ` + ${data.back_count} back face(s) to ${data.backs_dir}` : '';
-    showToast(`Exported ${data.exported_count || projectIds.length} card(s) to ${data.dest_dir}${backsNote}`);
+    const skipNote = totalSkipped ? ` (skipped ${totalSkipped} existing)` : '';
+    showToast(`Exported ${data.exported_count ?? projectIds.length} card(s) to ${data.dest_dir}${backsNote}${skipNote}`);
+    return {
+      exportedCount: data.exported_count ?? projectIds.length,
+      skippedCount: totalSkipped,
+      skippedIds: [...skippedSet],
+      skipExisting: collisionMode === 'skip',
+    };
   } finally {
     setGlobalLoading(false);
   }
 }
 
-async function exportBacks(cards, dpi) {
+async function exportBacks(cards, dpi, skipExisting = false) {
   const rootDir = getActiveRootDir();
   if (!rootDir) return 0;
   const entries = [];
@@ -4768,7 +4921,7 @@ async function exportBacks(cards, dpi) {
   const resp = await fetch('/api/card-builder/export-backs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ root_dir: rootDir, entries, export_dpi: dpi }),
+    body: JSON.stringify({ root_dir: rootDir, entries, export_dpi: dpi, skip_existing: skipExisting }),
   });
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}));
@@ -4920,6 +5073,14 @@ function bindChangeArtModal() {
 
   function applyFullCardOverlay(card, url, toastMsg) {
     if (!card || !url) return;
+    if (quickEditor && document.getElementById('cb-quick-edit-view')?.style.display !== 'none') {
+      quickEditArtCallback = null;
+      pendingProjectArt = false;
+      modal.classList.remove('open');
+      quickEditor.notifyExternalFullCardSelected(url);
+      showToast(toastMsg || 'Full card image applied — toggle vector layers in Layer Manager anytime');
+      return;
+    }
     pushUndoState(card);
     card.custom_art_data = url.startsWith('data:') ? url : '';
     if (!url.startsWith('data:')) card.art_crop_url = url;
@@ -4946,16 +5107,25 @@ function bindChangeArtModal() {
       card.hidden_layers[dk] = true;
     });
     delete card.hidden_layers.art;
+    captureActiveFaceEdits();
+    if (card.faces_ui?.['0'] && (!state.project || (card.project_id || card.id) !== state.project.project_id)) {
+      card.faces_ui['0'] = faceEditsSnapshot(card, null);
+    }
     quickEditArtCallback = null;
     pendingProjectArt = false;
     modal.classList.remove('open');
     populateDetailControls(card);
     renderCardCanvas(card);
+    renderLists();
     persistState(true);
     showToast(toastMsg || 'Full card image applied — toggle vector layers in Layer Manager anytime');
   }
 
   function restoreCardFromFullCardMode(card) {
+    if (quickEditor && document.getElementById('cb-quick-edit-view')?.style.display !== 'none') {
+      quickEditor.notifyExternalRestoreFromFullCard();
+      return;
+    }
     if (!card || !card.hide_card_text) return;
     pushUndoState(card);
     card.hide_card_text = false;
@@ -4968,6 +5138,7 @@ function bindChangeArtModal() {
       else card.hidden_layers[k] = true;
     });
     card.hidden_layers.border = true;
+    captureActiveFaceEdits();
     populateDetailControls(card);
   }
 
@@ -5766,6 +5937,65 @@ function bindProjectPanels() {
     persistState(true);
   });
 
+  document.getElementById('cb-apply-hd-not-ready-btn')?.addEventListener('click', async () => {
+    const readySet = getReadyIds();
+    const notReady = getCards().filter((c) => !readySet.has(c.id));
+    if (!notReady.length) {
+      showToast('No hay cartas "Not ready" en el tablero.', 'info');
+      return;
+    }
+    if (!confirm(`¿Aplicar arte de HD JSON a ${notReady.length} carta(s) "Not ready"? Las que no estén en HD JSON quedarán sin imagen.`)) {
+      return;
+    }
+    const btn = document.getElementById('cb-apply-hd-not-ready-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const names = [...new Set(notReady.map((c) => String(c.name || '').trim()).filter(Boolean))];
+      const resp = await fetch('/api/art/lookup-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const map = data.results || {};
+      let matched = 0;
+      let cleared = 0;
+      notReady.forEach((card) => {
+        const key = String(card.name || '').trim();
+        const hit = map[key];
+        if (hit && hit.image_url) {
+          card.custom_art_data = '';
+          card.art_crop_url = hit.image_url;
+          card.art_source_url = hit.image_url;
+          if (hit.artist) card.artist = hit.artist;
+          if (card.faces_ui?.['0']) {
+            card.faces_ui['0'].custom_art_data = '';
+            card.faces_ui['0'].art_crop_url = hit.image_url;
+            if (hit.artist) card.faces_ui['0'].artist = hit.artist;
+          }
+          matched += 1;
+        } else {
+          card.custom_art_data = '';
+          card.art_crop_url = '';
+          card.art_source_url = '';
+          if (card.faces_ui?.['0']) {
+            card.faces_ui['0'].custom_art_data = '';
+            card.faces_ui['0'].art_crop_url = '';
+          }
+          cleared += 1;
+        }
+      });
+      renderLists();
+      persistState(true);
+      showToast(`HD JSON aplicado: ${matched} con arte HD, ${cleared} sin imagen.`, 'success');
+    } catch (err) {
+      showToast(`Error aplicando HD JSON: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   // A /search response holds results / cards array from Scryfall search.
   async function addSearchedCards(data, count) {
     const rawList = data?.cards?.length ? data.cards : (data?.results?.length ? data.results : (data?.card ? [data.card] : []));
@@ -6375,11 +6605,18 @@ function bindProjectPanels() {
     const face = 'fronts';
     const format = document.getElementById('cb-export-format').value;
     const dpi = parseInt(document.getElementById('cb-export-dpi').value, 10);
-    await exportCardsBatch(readyCards, face, format, dpi);
+    const batchRes = await exportCardsBatch(readyCards, face, format, dpi);
+    if (batchRes?.cancelled) return;
     if (format === 'pdf') {
       try {
-        const backCount = await exportBacks(readyCards, dpi);
-        if (backCount > 0) showToast(` + ${backCount} back(s) to cards/backs`);
+        const skippedIds = new Set(batchRes?.skippedIds || []);
+        const backCards = skippedIds.size
+          ? readyCards.filter((c) => !skippedIds.has(c.project_id || c.id))
+          : readyCards;
+        if (backCards.length) {
+          const backCount = await exportBacks(backCards, dpi, Boolean(batchRes?.skipExisting));
+          if (backCount > 0) showToast(` + ${backCount} back(s) to cards/backs`);
+        }
       } catch (err) {
         showToast(`Backs no exportados: ${err.message || err}`);
       }

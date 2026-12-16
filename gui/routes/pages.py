@@ -41,6 +41,11 @@ async def deck_generator_page():
     return _render_page("deck_generator.html", "deck-generator")
 
 
+@router.get("/ai-art", response_class=HTMLResponse)
+async def ai_art_generator_page():
+    return _render_page("ai_art_generator.html", "ai-art")
+
+
 @router.get("/tutorial", response_class=HTMLResponse)
 async def tutorial_page():
     return _render_page("tutorial.html", "tutorial")

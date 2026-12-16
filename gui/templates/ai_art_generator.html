@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI Art Generator - DeckGen Studio</title>
+  <link rel="stylesheet" href="/static/css/main.css?v=99">
+  <style>
+    .ai-shell {
+      display: grid;
+      grid-template-columns: 370px 1fr;
+      gap: 14px;
+      padding: 14px 18px;
+      flex: 1;
+      min-height: calc(100vh - 50px);
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .ai-shell { grid-template-columns: 1fr; }
+    }
+    .ai-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      position: sticky;
+      top: 64px;
+      max-height: calc(100vh - 78px);
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .ai-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow);
+    }
+    .ai-panel-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ai-key-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-muted);
+    }
+    .ai-key-badge.ok {
+      color: var(--success);
+      border-color: rgba(22, 163, 74, 0.35);
+      background: rgba(22, 163, 74, 0.1);
+    }
+    .ai-sf-results {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    .ai-sf-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+    }
+    .ai-sf-item img {
+      width: 44px;
+      height: 33px;
+      object-fit: cover;
+      border-radius: 4px;
+      background: #111;
+      flex-shrink: 0;
+    }
+    .ai-queue-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ai-card-row {
+      display: grid;
+      grid-template-columns: 26px 168px 1fr;
+      gap: 12px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      align-items: start;
+      transition: opacity 0.15s ease, border-color 0.15s ease;
+    }
+    .ai-card-row.deselected {
+      opacity: 0.56;
+    }
+    .ai-card-row.generating {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    @media (max-width: 720px) {
+      .ai-card-row { grid-template-columns: 24px 1fr; }
+    }
+    .ai-thumb-wrap {
+      position: relative;
+      width: 168px;
+      aspect-ratio: 4 / 3;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #14171f;
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+    .ai-thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ai-status-pill {
+      position: absolute;
+      left: 6px;
+      bottom: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.82);
+      color: #e2e8f0;
+      backdrop-filter: blur(4px);
+    }
+    .ai-status-pill.exists {
+      background: rgba(22, 163, 74, 0.9);
+      color: #ffffff;
+    }
+    .ai-status-pill.error {
+      background: rgba(220, 38, 38, 0.9);
+      color: #ffffff;
+    }
+    .ai-ref-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ai-ref-chip {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #111;
+      flex-shrink: 0;
+    }
+    .ai-ref-chip img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ai-ref-chip button {
+      position: absolute;
+      top: 1px;
+      right: 1px;
+      width: 16px;
+      height: 16px;
+      border: none;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+      font-size: 10px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0;
+    }
+    .ai-style-preview-box {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      padding: 7px 8px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-2);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .ai-style-preview-box:hover {
+      border-color: var(--accent);
+      background: var(--surface-hover);
+    }
+    .ai-style-preview-box img {
+      width: 84px;
+      height: 63px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: #111;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+    }
+    .ai-style-gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+      gap: 10px;
+      max-height: 68vh;
+      overflow-y: auto;
+      padding: 2px;
+    }
+    .ai-style-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      overflow: hidden;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .ai-style-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+    .ai-style-card.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .ai-style-card-media {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: linear-gradient(135deg, #1e293b, #0f172a);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .ai-style-card-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ai-style-era-tag {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.82);
+      color: #f8fafc;
+      backdrop-filter: blur(4px);
+    }
+  </style>
+  <script type="module" src="/static/js/ai_art_generator.js?v=2"></script>
+</head>
+<body>
+  $navbar
+
+  <main class="ai-shell">
+    <!-- Left Sidebar: API Key Vault + Card Sources + Prompt & Style Settings -->
+    <aside class="ai-sidebar">
+      <!-- 1. Secure Gemini API Key Vault -->
+      <section class="ai-panel">
+        <h2 class="ai-panel-title">
+          <span>🔑 Gemini API Key</span>
+          <span id="ai-key-badge" class="ai-key-badge">Checking...</span>
+        </h2>
+        <div style="font-size:11.5px; color:var(--text-muted);">
+          Stored locally and encrypted via Windows DPAPI outside your project &amp; Git files.
+        </div>
+        <div class="row" style="gap:6px;">
+          <input type="password" id="ai-key-input" class="input" placeholder="Paste Gemini API key (AIza...)" autocomplete="off" style="flex:1;">
+          <button type="button" id="ai-key-eye-btn" class="btn btn-sm" title="Show/hide typed key"><i data-ico="eye"></i></button>
+        </div>
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <button type="button" id="ai-key-save-btn" class="btn btn-sm btn-primary"><i data-ico="save"></i> Save Key</button>
+          <button type="button" id="ai-key-test-btn" class="btn btn-sm"><i data-ico="check"></i> Verify Key</button>
+          <button type="button" id="ai-key-clear-btn" class="btn btn-sm" style="color:var(--danger); margin-left:auto;" title="Remove saved API key from this PC"><i data-ico="trash"></i></button>
+        </div>
+      </section>
+
+      <!-- 2. Load Cards (Card Builder or Scryfall) -->
+      <section class="ai-panel">
+        <h2 class="ai-panel-title">
+          <span>🃏 Card Sources</span>
+        </h2>
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <button type="button" id="ai-load-cb-all-btn" class="btn btn-sm btn-primary" style="flex:1;" title="Import all cards currently loaded in Card Builder">
+            <i data-ico="layers"></i> From Card Builder (All)
+          </button>
+          <button type="button" id="ai-load-cb-notready-btn" class="btn btn-sm" title="Import only cards not marked Ready in Card Builder">
+            Not Ready Only
+          </button>
+        </div>
+
+        <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:6px;">
+          <label class="label" style="margin:0;">Search New Cards on Scryfall</label>
+          <div class="row" style="gap:6px;">
+            <input type="text" id="ai-sf-input" class="input" placeholder="e.g. Lightning Bolt, Lotho, set:ltr..." style="flex:1;">
+            <button type="button" id="ai-sf-btn" class="btn btn-sm"><i data-ico="search"></i> Search</button>
+          </div>
+          <div id="ai-sf-results" class="ai-sf-results" style="display:none;"></div>
+        </div>
+      </section>
+
+      <!-- 3. Model, MTG Edition Style Preset & Prompt Configuration -->
+      <section class="ai-panel">
+        <h2 class="ai-panel-title">
+          <span>🎨 Prompt &amp; Magic Style</span>
+        </h2>
+
+        <div class="row" style="gap:8px;">
+          <div style="flex:2;">
+            <label class="label" style="margin-top:0;">Gemini Image Model</label>
+            <select id="ai-model-select" class="select"></select>
+          </div>
+          <div style="flex:1;">
+            <label class="label" style="margin-top:0;">Aspect</label>
+            <select id="ai-aspect-select" class="select">
+              <option value="4:3" selected>4:3 (Art Box)</option>
+              <option value="3:4">3:4 (Full Card)</option>
+              <option value="1:1">1:1 (Square)</option>
+              <option value="16:9">16:9 (Wide)</option>
+            </select>
+          </div>
+        </div>
+        <div id="ai-custom-model-wrap" style="display:none;">
+          <label class="label" style="margin-top:0;">Custom Gemini Model ID</label>
+          <input type="text" id="ai-custom-model-input" class="input" placeholder="e.g. gemini-2.5-flash-image">
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <div class="row-between">
+            <label class="label" style="margin:0;">Magic: The Gathering Edition Style</label>
+            <button type="button" id="ai-open-style-gallery-btn" class="btn btn-sm" title="Browse visual previews of all Magic edition art styles">
+              <i data-ico="grid"></i> Style Previews
+            </button>
+          </div>
+          <select id="ai-preset-select" class="select"></select>
+          <div id="ai-active-style-preview" class="ai-style-preview-box" style="display:none;" title="Click to browse all Magic edition style previews">
+            <img id="ai-active-style-img" src="" alt="Style preview">
+            <div style="min-width:0; flex:1;">
+              <div id="ai-active-style-era" style="font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--accent);"></div>
+              <div id="ai-active-style-name" style="font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></div>
+              <div id="ai-active-style-sample" style="font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label class="label" style="margin-top:0;">Art Style / Custom Prompt (Editable)</label>
+          <textarea id="ai-style-prompt" class="textarea" rows="4" placeholder="Write your art style or full custom prompt..."></textarea>
+        </div>
+
+        <details style="font-size:12px;">
+          <summary style="cursor:pointer; font-weight:600; color:var(--text-muted);">Advanced Prompt Template ({name}, {type_line}, {oracle_text})</summary>
+          <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px;">
+            <textarea id="ai-prompt-template" class="textarea" rows="4"></textarea>
+            <button type="button" id="ai-reset-template-btn" class="btn btn-sm" style="align-self:flex-start;">Reset Default Template</button>
+          </div>
+        </details>
+
+        <!-- Global Optional Reference Image -->
+        <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:6px;">
+          <div class="row-between">
+            <label class="label" style="margin:0;">Global Reference Image (Optional)</label>
+            <button type="button" id="ai-global-ref-btn" class="btn btn-sm"><i data-ico="upload"></i> Add Photo</button>
+            <input type="file" id="ai-global-ref-input" accept="image/*" multiple hidden>
+          </div>
+          <div style="font-size:11px; color:var(--text-muted);">
+            Applied across all selected cards (or attach per-card photos on the right, e.g. a celebrity/character portrait).
+          </div>
+          <div id="ai-global-ref-strip" class="ai-ref-strip"></div>
+          <input type="text" id="ai-global-ref-note" class="input" placeholder="Global reference note (optional, e.g. 'Use this color palette / character likeness')" style="font-size:11.5px; display:none;">
+        </div>
+
+        <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:6px;">
+          <label class="row" style="font-size:12px; cursor:pointer; gap:6px;">
+            <input type="checkbox" id="ai-exclude-frame-cb" checked>
+            <span>Illustration only (exclude card frame, borders &amp; text)</span>
+          </label>
+          <label class="row" style="font-size:12px; cursor:pointer; gap:6px;">
+            <input type="checkbox" id="ai-auto-apply-cb" checked>
+            <span>Auto-apply generated art to matching Card Builder cards</span>
+          </label>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Right Main Area: Card Queue, Selection, Per-Card Reference Photos & Generation -->
+    <section class="ai-panel" style="min-height: calc(100vh - 82px);">
+      <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+        <div>
+          <h2 style="margin:0; font-size:16px;">✨ AI Art Generation Queue</h2>
+          <div id="ai-queue-stats" style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+            0 selected / 0 cards · Saved to <code>generated_art/</code>
+          </div>
+        </div>
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <button type="button" id="ai-apply-all-existing-btn" class="btn btn-sm" title="Apply all existing generated_art/ images to matching cards in Card Builder">
+            ↳ Sync Existing to Card Builder
+          </button>
+          <button type="button" id="ai-stop-btn" class="btn btn-sm" style="display:none; border-color:var(--danger); color:var(--danger);">
+            ⏹ Stop Batch
+          </button>
+          <button type="button" id="ai-generate-btn" class="btn btn-primary">
+            <i data-ico="sparkles"></i> Generate Selected Art
+          </button>
+        </div>
+      </div>
+
+      <!-- Selection & Filter Toolbar -->
+      <div class="row-between" style="flex-wrap:wrap; gap:8px; padding:8px 10px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--radius-sm);">
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <button type="button" id="ai-select-all-btn" class="btn btn-sm"><i data-ico="check-square"></i> Select All</button>
+          <button type="button" id="ai-deselect-all-btn" class="btn btn-sm">Deselect All</button>
+          <button type="button" id="ai-select-missing-btn" class="btn btn-sm" title="Select only cards that do not yet have art in generated_art/">Select Only Missing Art</button>
+          <button type="button" id="ai-clear-queue-btn" class="btn btn-sm" style="color:var(--danger);" title="Clear queue list (does not delete generated files)">Clear List</button>
+        </div>
+        <div class="row" style="gap:6px;">
+          <select id="ai-status-filter" class="select" style="width:auto;">
+            <option value="all">All in list</option>
+            <option value="selected">Selected only</option>
+            <option value="missing">Missing art only</option>
+            <option value="generated">Already generated</option>
+          </select>
+          <input type="text" id="ai-filter-input" class="input" placeholder="Filter queue..." style="width:175px;">
+        </div>
+      </div>
+
+      <!-- Live Batch Progress -->
+      <div id="ai-progress-box" style="display:none; flex-direction:column; gap:6px; padding:10px 12px; background:var(--surface-2); border:1px solid var(--accent); border-radius:var(--radius-sm);">
+        <div class="row-between" style="font-size:12.5px;">
+          <strong id="ai-progress-title">Generating artwork...</strong>
+          <span id="ai-progress-counts" style="font-variant-numeric:tabular-nums; color:var(--text-muted);">0 / 0</span>
+        </div>
+        <div style="width:100%; height:10px; background:var(--surface); border:1px solid var(--border); border-radius:999px; overflow:hidden;">
+          <div id="ai-progress-bar" style="width:0%; height:100%; background:var(--accent); transition:width 0.2s ease;"></div>
+        </div>
+      </div>
+
+      <!-- Cards Queue -->
+      <div id="ai-queue-list" class="ai-queue-list"></div>
+    </section>
+  </main>
+
+  <!-- Modal: Existing Generated Art Confirmation (Save Tokens / Skip / Overwrite) -->
+  <div id="ai-existing-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 560px; max-width: 95vw; max-height: 86vh; display:flex; flex-direction:column;">
+      <div class="modal-header">
+        <span>⚠ Existing Generated Art Detected (Token Guard)</span>
+        <button type="button" class="modal-close" id="ai-ex-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto;">
+        <p style="margin:0; font-size:12.5px; color:var(--text-muted);">
+          The following selected card(s) already have generated artwork saved in <code>generated_art/</code>. Ask before spending tokens: choose <strong>Skip Existing</strong> or toggle individual cards below.
+        </p>
+        <div id="ai-ex-list" style="display:flex; flex-direction:column; gap:8px; max-height:290px; overflow-y:auto;"></div>
+        <div class="row" style="justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-top:6px;">
+          <button type="button" id="ai-ex-cancel" class="btn btn-sm">Cancel</button>
+          <button type="button" id="ai-ex-skip-all" class="btn btn-sm btn-primary" title="Skip all cards that already have art in generated_art/ (0 tokens spent on them)">Skip Existing (Save Tokens)</button>
+          <button type="button" id="ai-ex-version" class="btn btn-sm" title="Generate new versions (_2, _3...) for non-skipped cards">New Version (_2)</button>
+          <button type="button" id="ai-ex-overwrite" class="btn btn-sm" style="border-color:var(--danger); color:var(--danger);" title="Regenerate and overwrite non-skipped cards">Regenerate &amp; Overwrite</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Visual Magic Edition Style Previews Gallery -->
+  <div id="ai-style-gallery-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 880px; max-width: 95vw; max-height: 88vh; display:flex; flex-direction:column;">
+      <div class="modal-header">
+        <span>🎨 Magic: The Gathering Edition Art Styles</span>
+        <button type="button" class="modal-close" id="ai-sg-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow:hidden;">
+        <p style="margin:0; font-size:12px; color:var(--text-muted);">
+          Click any Magic edition style below to apply its art direction (you can still customize the prompt text afterwards).
+        </p>
+        <div id="ai-style-gallery-grid" class="ai-style-gallery-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Full Art Lightbox Preview -->
+  <div id="ai-preview-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 720px; max-width: 95vw;">
+      <div class="modal-header">
+        <span id="ai-preview-title">Generated Art Preview</span>
+        <button type="button" class="modal-close" id="ai-preview-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; align-items:center;">
+        <img id="ai-preview-img" src="" alt="Preview" style="max-width:100%; max-height:72vh; border-radius:8px; background:#111;">
+        <div id="ai-preview-sub" style="font-size:12px; color:var(--text-muted); font-family:monospace;"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

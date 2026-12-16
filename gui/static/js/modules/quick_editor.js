@@ -8,7 +8,7 @@ import {
   renderProjectFace,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './layer_manager.js?v=70';
+} from './layer_manager.js?v=71';
 
 const FRAME_FORMAT_TO_TEMPLATE = {
   regular: 'M15Regular',
@@ -385,6 +385,57 @@ export class QuickEditor {
     const card = this._getSelectedCard();
     if (!card) return;
     this._applyArtChange(card, url, artist);
+  }
+
+  notifyExternalFullCardSelected(url) {
+    const ctx = this._getActiveContext();
+    if (!ctx || !url) return;
+    const { snap, face } = ctx;
+    if (String(url).startsWith('data:')) {
+      snap.custom_art_data = url;
+    } else {
+      snap.custom_art_data = '';
+      snap.art_crop_url = url;
+    }
+    snap.layout = snap.layout || {};
+    snap.layout.art = { x: 0, y: 0, w: 750, h: 1050, scale: 1.0, offset_x: 0, offset_y: 0 };
+    snap.art_over_top = false;
+    snap.hide_card_text = true;
+    snap.hidden_layers = {
+      ...(snap.hidden_layers || {}),
+      background: true,
+      pinlines: true,
+      title_box: true,
+      type_box: true,
+      textbox: true,
+      name_box: true,
+      nickname_box: true,
+      crown: true,
+      border: true,
+      pt_box: true,
+    };
+    Object.keys(snap.duplicated_layers || {}).forEach((dk) => {
+      snap.hidden_layers[dk] = true;
+    });
+    delete snap.hidden_layers.art;
+    face.art_layer = { ...(face.art_layer || {}), url };
+    this._commitFaceMutation(ctx, true);
+  }
+
+  notifyExternalRestoreFromFullCard() {
+    const ctx = this._getActiveContext();
+    if (!ctx || !ctx.snap?.hide_card_text) return;
+    const { snap } = ctx;
+    snap.hide_card_text = false;
+    snap.layout = snap.layout || {};
+    snap.layout.art = { x: 58, y: 119, w: 636, h: 465, scale: 1.0, offset_x: 0, offset_y: 0 };
+    snap.hidden_layers = snap.hidden_layers || {};
+    ['background', 'pinlines', 'title_box', 'type_box', 'textbox', 'name_box', 'crown', 'pt_box'].forEach((k) => {
+      if (snap.frame_components?.[k]) delete snap.hidden_layers[k];
+      else snap.hidden_layers[k] = true;
+    });
+    snap.hidden_layers.border = true;
+    this._commitFaceMutation(ctx, true);
   }
 
   async _loadAndReconcileAllProjects(cards) {

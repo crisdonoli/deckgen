@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict
 
@@ -17,11 +18,12 @@ from config import ASSETS_DIR, DATA_DIR, FRAMES_DIR, SHARED_DIR
 from core.asset_catalog import build_folder_frame_catalog, scan_frames_from_folders, scan_shared_folder
 from core.asset_paths import frame_file_path, frame_url, shared_file_path, shared_url
 from core.card_layouts import load_frame_layouts
-from core.card_renderer import clamp_export_dpi, render_recipe, save_recipe_png
-from core.pdf_build import card_image_to_pdf, image_to_standard_pdf
+from core.card_renderer import clamp_export_dpi, render_recipe, render_recipe_image, save_recipe_png
+from core.pdf_build import card_image_to_pdf, image_to_standard_pdf, image_to_standard_pdf_bytes
 from core.frame_masks import build_frame_masks_catalog
 from core.frame_resolver import build_recipe
 from core.workspace import ensure_workspace_subdirs
+from routes.art import resolve_proxy_image_path
 from services.card_project import (
     USER_AGENT,
     ScryfallError,
@@ -939,6 +941,8 @@ def _resolve_art_ref(ref, root_dir=None):
         return None
     if raw.startswith("data:"):
         return _decode_data_url(raw)
+    if raw.startswith(("api/", "static/", "assets/")):
+        raw = "/" + raw
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme in ("http", "https") and parsed.netloc:
         return raw
@@ -946,8 +950,17 @@ def _resolve_art_ref(ref, root_dir=None):
         path = cache_path_for_key(urllib.parse.unquote(parsed.path[len(_ASSET_URL_PREFIX):]))
         return path if path and os.path.isfile(path) else None
     if parsed.path == _ART_PROXY_PATH:
-        target = (urllib.parse.parse_qs(parsed.query).get("url") or [""])[0]
-        return target if urllib.parse.urlsplit(target).scheme in ("http", "https") else None
+        qs = urllib.parse.parse_qs(parsed.query)
+        target = (qs.get("url") or [""])[0]
+        if urllib.parse.urlsplit(target).scheme not in ("http", "https"):
+            return None
+        crop_art = (qs.get("crop_art") or ["0"])[0].lower() in ("1", "true", "yes")
+        trim_bleed = (qs.get("trim_bleed") or ["0"])[0].lower() in ("1", "true", "yes")
+        if crop_art or trim_bleed:
+            cached = resolve_proxy_image_path(target, crop_art=crop_art, trim_bleed=trim_bleed)
+            if cached:
+                return cached
+        return target
     if parsed.path == "/api/card-builder/art-file":
         qs = urllib.parse.parse_qs(parsed.query)
         q_root = (qs.get("root_dir") or [root_dir or ""])[0]
@@ -1070,6 +1083,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
     export_format = str(payload.get("export_format") or "png").lower()
     collision_mode = str(payload.get("collision_mode") or "overwrite").lower()
     custom_names = payload.get("custom_names") if isinstance(payload.get("custom_names"), dict) else {}
+    skip_ids = {str(x) for x in (payload.get("skip_ids") or []) if x}
 
     if export_format not in ("png", "pdf"):
         raise HTTPException(status_code=400, detail="Unsupported export format: %s" % export_format)
@@ -1134,6 +1148,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
                     "name": project.get("name") or stem,
                     "stem": stem,
                     "existing_path": disk_hit or target_paths[0],
+                    "disk_collision": bool(disk_hit),
                     "suggested_name": suggested,
                 })
                 seen_stems.add(suggested)
@@ -1142,14 +1157,21 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
         if collisions:
             return {"status": "collision", "collisions": collisions}
 
-    files, backs = [], []
+    render_jobs = []
+    skipped_count = 0
     used_stems: set[str] = set()
     for project_id, project, stem, face_indexes, double_faced in loaded_items:
+        if str(project_id) in skip_ids:
+            skipped_count += 1
+            continue
         final_stem = stem
-        if collision_mode == "auto_tag":
-            target_paths = _paths_for_stem(final_stem, double_faced)
-            if final_stem in used_stems or any(os.path.exists(fp) for fp in target_paths):
-                final_stem = _next_auto_stem(final_stem, double_faced, used_stems)
+        target_paths = _paths_for_stem(final_stem, double_faced)
+        has_conflict = final_stem in used_stems or any(os.path.exists(fp) for fp in target_paths)
+        if collision_mode == "skip" and has_conflict:
+            skipped_count += 1
+            continue
+        if collision_mode == "auto_tag" and has_conflict:
+            final_stem = _next_auto_stem(final_stem, double_faced, used_stems)
         used_stems.add(final_stem)
 
         specs = _face_specs(frame_specs.get(project_id))
@@ -1157,11 +1179,31 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
             is_back = double_faced and face_index == face_indexes[1]
             out_dir, suffix = (back_dir, back_suffix) if is_back else (front_dir, "")
             out_path = os.path.join(out_dir, f"{final_stem}{suffix}.{export_format}")
-            recipe = _face_recipe(project["recipe"], face_index, specs.get(face_index), root_dir)
-            if export_format == "pdf":
-                card_image_to_pdf(render_recipe(recipe, scale=scale)["png"], out_path)
-            else:
-                save_recipe_png(recipe, out_path, scale=scale)
+            render_jobs.append((project["recipe"], face_index, specs.get(face_index), out_path, is_back))
+
+    def _run_job(job):
+        base_recipe, face_idx, f_spec, out_p, is_b = job
+        recipe = _face_recipe(base_recipe, face_idx, f_spec, root_dir)
+        if export_format == "pdf":
+            img = render_recipe_image(recipe, scale=scale)["image"]
+            card_image_to_pdf(img, out_p)
+        else:
+            save_recipe_png(recipe, out_p, scale=scale)
+        return out_p, is_b
+
+    files, backs = [], []
+    if render_jobs:
+        loop = asyncio.get_running_loop()
+
+        def _execute_batch():
+            workers = min(len(render_jobs), max(1, min(6, os.cpu_count() or 2)))
+            if workers <= 1:
+                return [_run_job(j) for j in render_jobs]
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                return list(pool.map(_run_job, render_jobs))
+
+        results = await loop.run_in_executor(None, _execute_batch)
+        for out_path, is_back in results:
             (backs if is_back else files).append(out_path)
 
     return {
@@ -1171,6 +1213,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
         "dest_dir": front_dir,
         "backs_dir": back_dir,
         "exported_count": len(files),
+        "skipped_count": skipped_count,
         "back_count": len(backs),
         "files": files,
         "back_files": backs,
@@ -1199,28 +1242,49 @@ async def api_cb_export_backs(payload: Dict[str, Any] = Body(...)):
     if not root_dir or not os.path.isdir(root_dir):
         raise HTTPException(status_code=400, detail="Invalid active project.")
     dpi = clamp_export_dpi(payload.get("export_dpi") or payload.get("dpi") or 1200)
+    skip_existing = bool(payload.get("skip_existing"))
     backs_dir = ensure_workspace_subdirs(root_dir)["backs"]
     os.makedirs(backs_dir, exist_ok=True)
 
-    files = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        raw_name = str(entry.get("name") or "").strip()
-        if not raw_name:
-            continue
-        name = safe_card_filename(raw_name)
-        if not name:
-            continue
-        resolved = _resolve_back_source(entry.get("source"), root_dir)
-        if not resolved:
-            continue
-        if isinstance(resolved, str) and urllib.parse.urlsplit(resolved).scheme in ("http", "https"):
-            resolved = httpx.get(resolved, timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}).content
-        dest = os.path.join(backs_dir, f"{name}.pdf")
-        image_to_standard_pdf(resolved, dest, dpi=dpi)
-        files.append(dest)
-    return {"status": "ok", "exported_count": len(files), "files": files}
+    def _export_all_backs():
+        files = []
+        skipped = 0
+        # Cache rendered PDF bytes per unique back source so 80 cards sharing default-back.png
+        # resize & encode once instead of 80 times.
+        pdf_cache: Dict[Any, bytes] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_name = str(entry.get("name") or "").strip()
+            if not raw_name:
+                continue
+            name = safe_card_filename(raw_name)
+            if not name:
+                continue
+            dest = os.path.join(backs_dir, f"{name}.pdf")
+            if skip_existing and os.path.isfile(dest):
+                skipped += 1
+                continue
+            raw_src = entry.get("source")
+            cache_key = str(raw_src or "").strip()
+            pdf_bytes = pdf_cache.get(cache_key) if cache_key else None
+            if pdf_bytes is None:
+                resolved = _resolve_back_source(raw_src, root_dir)
+                if not resolved:
+                    continue
+                if isinstance(resolved, str) and urllib.parse.urlsplit(resolved).scheme in ("http", "https"):
+                    resolved = httpx.get(resolved, timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}).content
+                pdf_bytes = image_to_standard_pdf_bytes(resolved, dpi=dpi)
+                if cache_key and not cache_key.startswith("data:"):
+                    pdf_cache[cache_key] = pdf_bytes
+            with open(dest, "wb") as f:
+                f.write(pdf_bytes)
+            files.append(dest)
+        return files, skipped
+
+    loop = asyncio.get_running_loop()
+    files, skipped_count = await loop.run_in_executor(None, _export_all_backs)
+    return {"status": "ok", "exported_count": len(files), "skipped_count": skipped_count, "files": files}
 
 
 @router.post("/export")

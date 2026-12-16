@@ -14,7 +14,58 @@ from fastapi.staticfiles import StaticFiles
 
 from config import ASSETS_DIR, STATIC_DIR
 from core.art_index import art_index
-from routes import art, card_builder, deck_generator, pages, workspace
+from routes import ai_art, art, card_builder, deck_generator, pages, workspace
+
+
+class LifecycleTracker:
+    """Tracks open browser tabs (WebSockets) and active HTTP requests for optional auto-shutdown."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.ws_clients: int = 0
+        self.ever_connected: bool = False
+        self.inflight_requests: int = 0
+        now = time.monotonic()
+        self.started_at: float = now
+        self.last_activity: float = now
+        self.last_disconnected_at: float = now
+
+    def on_ws_connect(self) -> None:
+        with self._lock:
+            self.ws_clients += 1
+            self.ever_connected = True
+            self.last_activity = time.monotonic()
+
+    def on_ws_disconnect(self) -> None:
+        with self._lock:
+            self.ws_clients = max(0, self.ws_clients - 1)
+            now = time.monotonic()
+            self.last_disconnected_at = now
+            self.last_activity = now
+
+    def on_request_start(self) -> None:
+        with self._lock:
+            self.inflight_requests += 1
+            self.last_activity = time.monotonic()
+
+    def on_request_end(self) -> None:
+        with self._lock:
+            self.inflight_requests = max(0, self.inflight_requests - 1)
+            self.last_activity = time.monotonic()
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "ws_clients": self.ws_clients,
+                "ever_connected": self.ever_connected,
+                "inflight_requests": self.inflight_requests,
+                "started_at": self.started_at,
+                "last_activity": self.last_activity,
+                "last_disconnected_at": self.last_disconnected_at,
+            }
+
+
+lifecycle = LifecycleTracker()
 
 
 class LifecycleTracker:
@@ -106,6 +157,7 @@ def create_app() -> FastAPI:
     app.include_router(pages.router)
     app.include_router(workspace.router)
     app.include_router(art.router)
+    app.include_router(ai_art.router)
     app.include_router(card_builder.router)
     app.include_router(deck_generator.router)
 
@@ -123,7 +175,7 @@ def create_app() -> FastAPI:
         finally:
             if not is_health:
                 lifecycle.on_request_end()
-        if request.url.path.startswith("/static/") or request.url.path in ("/", "/card-builder", "/deck-generator", "/tutorial"):
+        if request.url.path.startswith("/static/") or request.url.path in ("/", "/card-builder", "/ai-art", "/deck-generator", "/tutorial"):
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         return response
 

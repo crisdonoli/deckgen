@@ -17,6 +17,39 @@ let backPage = 0;
 let selectedSlotIndex = null;
 let selectedScaleKey = null; // card_scales key: the front card's file name (shared by its back)
 
+const BUILTIN_PAPERS = {
+  a4: { label: 'A4', w: 210.0, h: 297.0 },
+  a3: { label: 'A3', w: 297.0, h: 420.0 },
+  'a4-3': { label: 'A4-3', w: 297.0, h: 420.0 },
+};
+const CUSTOM_PAPERS_STORAGE_KEY = 'deckgen-custom-papers';
+
+function loadStoredCustomPapers() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_PAPERS_STORAGE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredCustomPapers(map) {
+  try {
+    localStorage.setItem(CUSTOM_PAPERS_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch {}
+}
+
+function fmtMm(v) {
+  const n = Math.round(Number(v || 0) * 10) / 10;
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function clampPaperDim(v, fallback, minVal) {
+  const n = parseFloat(v);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(minVal, Math.min(2500, Math.round(n * 100) / 100));
+}
+
 function ensureDgConfig() {
   if (!workspaceState) {
     workspaceState = {
@@ -25,6 +58,10 @@ function ensureDgConfig() {
       deck_generator: {
         source_folder: '',
         paper: 'a4',
+        paper_w_mm: 210.0,
+        paper_h_mm: 297.0,
+        paper_overrides: {},
+        custom_papers: {},
         landscape: false,
         cut: 'corners',
         cut_faces: 'both',
@@ -39,11 +76,105 @@ function ensureDgConfig() {
     };
   }
   workspaceState.deck_generator = workspaceState.deck_generator || {};
-  workspaceState.deck_generator.card_scales = workspaceState.deck_generator.card_scales || {};
-  workspaceState.deck_generator.back_offsets = workspaceState.deck_generator.back_offsets || {};
-  workspaceState.deck_generator.custom_backs = workspaceState.deck_generator.custom_backs || {};
-  workspaceState.deck_generator.generic_back = workspaceState.deck_generator.generic_back || '';
-  return workspaceState.deck_generator;
+  const dg = workspaceState.deck_generator;
+  dg.card_scales = dg.card_scales || {};
+  dg.back_offsets = dg.back_offsets || {};
+  dg.custom_backs = dg.custom_backs || {};
+  dg.generic_back = dg.generic_back || '';
+  dg.paper_overrides = dg.paper_overrides || {};
+  dg.custom_papers = { ...loadStoredCustomPapers(), ...(dg.custom_papers || {}) };
+  return dg;
+}
+
+function getPaperDimensionsForKey(cfg, paperKey) {
+  const key = paperKey || cfg.paper || 'a4';
+  if (key.startsWith('custom:') && cfg.custom_papers?.[key]) {
+    const cp = cfg.custom_papers[key];
+    return { w: clampPaperDim(cp.w, 210, 63.5), h: clampPaperDim(cp.h, 297, 88.9) };
+  }
+  const ov = cfg.paper_overrides?.[key];
+  if (ov && Number(ov.w) > 0 && Number(ov.h) > 0) {
+    return { w: clampPaperDim(ov.w, 210, 63.5), h: clampPaperDim(ov.h, 297, 88.9) };
+  }
+  if (BUILTIN_PAPERS[key]) {
+    return { w: BUILTIN_PAPERS[key].w, h: BUILTIN_PAPERS[key].h };
+  }
+  return {
+    w: clampPaperDim(cfg.paper_w_mm, 210, 63.5),
+    h: clampPaperDim(cfg.paper_h_mm, 297, 88.9),
+  };
+}
+
+function getActivePaperLabel(cfg) {
+  const key = cfg.paper || 'a4';
+  if (key.startsWith('custom:') && cfg.custom_papers?.[key]?.name) {
+    return cfg.custom_papers[key].name;
+  }
+  if (BUILTIN_PAPERS[key]) return BUILTIN_PAPERS[key].label;
+  return 'custom';
+}
+
+function renderPaperOptions(cfg) {
+  const sel = document.getElementById('dg-paper');
+  if (!sel) return;
+  const current = cfg.paper || 'a4';
+  sel.innerHTML = '';
+
+  Object.entries(BUILTIN_PAPERS).forEach(([key, def]) => {
+    const dims = getPaperDimensionsForKey(cfg, key);
+    const modified = Math.abs(dims.w - def.w) >= 0.05 || Math.abs(dims.h - def.h) >= 0.05;
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = `${def.label} (${fmtMm(dims.w)}×${fmtMm(dims.h)}${modified ? '*' : ''})`;
+    sel.appendChild(opt);
+  });
+
+  Object.entries(cfg.custom_papers || {}).forEach(([key, cp]) => {
+    if (!cp || !key.startsWith('custom:')) return;
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = `${cp.name || 'Custom'} (${fmtMm(cp.w)}×${fmtMm(cp.h)})`;
+    sel.appendChild(opt);
+  });
+
+  const customDim = getPaperDimensionsForKey(cfg, 'custom');
+  const freeOpt = document.createElement('option');
+  freeOpt.value = 'custom';
+  freeOpt.textContent = `Custom (${fmtMm(customDim.w)}×${fmtMm(customDim.h)})`;
+  sel.appendChild(freeOpt);
+
+  if ([...sel.options].some((o) => o.value === current)) {
+    sel.value = current;
+  } else {
+    sel.value = 'a4';
+    cfg.paper = 'a4';
+  }
+}
+
+function syncPaperDimensionUi(cfg) {
+  const key = cfg.paper || 'a4';
+  const dims = getPaperDimensionsForKey(cfg, key);
+  cfg.paper_w_mm = dims.w;
+  cfg.paper_h_mm = dims.h;
+
+  const wEl = document.getElementById('dg-paper-w');
+  const hEl = document.getElementById('dg-paper-h');
+  if (wEl) wEl.value = dims.w;
+  if (hEl) hEl.value = dims.h;
+
+  const resetBtn = document.getElementById('dg-paper-reset-btn');
+  if (resetBtn) {
+    const builtin = BUILTIN_PAPERS[key];
+    const hasOverride = Boolean(
+      builtin && (Math.abs(dims.w - builtin.w) >= 0.05 || Math.abs(dims.h - builtin.h) >= 0.05)
+    );
+    resetBtn.style.display = hasOverride ? 'inline-flex' : 'none';
+  }
+
+  const delBtn = document.getElementById('dg-paper-del-custom-btn');
+  if (delBtn) {
+    delBtn.style.display = key.startsWith('custom:') && cfg.custom_papers?.[key] ? 'inline-flex' : 'none';
+  }
 }
 
 // Back offsets are saved per paper size and orientation (a duplex misalignment is not the
@@ -70,7 +201,12 @@ function showBackOffsetControls(cfg) {
 
 function readControlsToConfig() {
   const cfg = ensureDgConfig();
-  cfg.paper = document.getElementById('dg-paper').value;
+  cfg.paper = document.getElementById('dg-paper').value || 'a4';
+  const defDims = getPaperDimensionsForKey(cfg, cfg.paper);
+  const wVal = clampPaperDim(document.getElementById('dg-paper-w')?.value, defDims.w, 63.5);
+  const hVal = clampPaperDim(document.getElementById('dg-paper-h')?.value, defDims.h, 88.9);
+  cfg.paper_w_mm = wVal;
+  cfg.paper_h_mm = hVal;
   cfg.landscape = document.getElementById('dg-landscape').checked;
   cfg.card_spacing = parseFloat(document.getElementById('dg-spacing').value) || 0;
   cfg.bleed_mm = Math.max(0, Math.min(5, parseFloat(document.getElementById('dg-bleed').value) || 0));
@@ -86,7 +222,8 @@ function readControlsToConfig() {
 }
 
 function applyConfigToControls(cfg) {
-  document.getElementById('dg-paper').value = cfg.paper || 'a4';
+  renderPaperOptions(cfg);
+  syncPaperDimensionUi(cfg);
   document.getElementById('dg-landscape').checked = Boolean(cfg.landscape);
   document.getElementById('dg-spacing').value = cfg.card_spacing ?? 0;
   document.getElementById('dg-bleed').value = cfg.bleed_mm ?? 0;
@@ -181,6 +318,9 @@ async function fetchFacePreview(face, page) {
       source_folder: cfg.source_folder,
       face,
       paper: cfg.paper,
+      paper_label: getActivePaperLabel(cfg),
+      paper_w_mm: cfg.paper_w_mm,
+      paper_h_mm: cfg.paper_h_mm,
       landscape: cfg.landscape,
       cut: cfg.cut,
       cut_faces: cfg.cut_faces || 'both',
@@ -264,10 +404,123 @@ async function persist() {
     showToast('Configuración guardada en state.json');
   });
 
-  ['dg-paper', 'dg-landscape', 'dg-spacing', 'dg-bleed', 'dg-cut', 'dg-cut-faces', 'dg-cut-color', 'dg-thickness', 'dg-mark-len', 'dg-duplex-flip', 'dg-dfc-backs'].forEach((id) => {
+  document.getElementById('dg-paper').addEventListener('change', () => {
+    const cfg = ensureDgConfig();
+    cfg.paper = document.getElementById('dg-paper').value || 'a4';
+    syncPaperDimensionUi(cfg);
+    showBackOffsetControls(cfg);
+    frontPage = 0;
+    backPage = 0;
+    persist();
+    refreshPreviews();
+  });
+
+  const onPaperDimChange = () => {
+    const cfg = ensureDgConfig();
+    const key = cfg.paper || 'a4';
+    const curDims = getPaperDimensionsForKey(cfg, key);
+    const w = clampPaperDim(document.getElementById('dg-paper-w')?.value, curDims.w, 63.5);
+    const h = clampPaperDim(document.getElementById('dg-paper-h')?.value, curDims.h, 88.9);
+    if (key.startsWith('custom:') && cfg.custom_papers?.[key]) {
+      cfg.custom_papers[key] = { ...cfg.custom_papers[key], w, h };
+      saveStoredCustomPapers(cfg.custom_papers);
+    } else if (BUILTIN_PAPERS[key]) {
+      const def = BUILTIN_PAPERS[key];
+      if (Math.abs(w - def.w) < 0.05 && Math.abs(h - def.h) < 0.05) {
+        delete cfg.paper_overrides[key];
+      } else {
+        cfg.paper_overrides[key] = { w, h };
+      }
+    } else {
+      cfg.paper_overrides[key] = { w, h };
+    }
+    renderPaperOptions(cfg);
+    syncPaperDimensionUi(cfg);
+    frontPage = 0;
+    backPage = 0;
+    persist();
+    refreshPreviews();
+  };
+  document.getElementById('dg-paper-w')?.addEventListener('change', onPaperDimChange);
+  document.getElementById('dg-paper-h')?.addEventListener('change', onPaperDimChange);
+
+  document.getElementById('dg-paper-reset-btn')?.addEventListener('click', () => {
+    const cfg = ensureDgConfig();
+    if (BUILTIN_PAPERS[cfg.paper]) {
+      delete cfg.paper_overrides[cfg.paper];
+      renderPaperOptions(cfg);
+      syncPaperDimensionUi(cfg);
+      frontPage = 0;
+      backPage = 0;
+      persist();
+      refreshPreviews();
+      showToast(`Dimensiones de ${BUILTIN_PAPERS[cfg.paper].label} restauradas.`);
+    }
+  });
+
+  // Custom Paper Size Modal
+  const cpModal = document.getElementById('dg-custom-paper-modal');
+  const cpNameIn = document.getElementById('dg-cp-name');
+  const cpWIn = document.getElementById('dg-cp-w');
+  const cpHIn = document.getElementById('dg-cp-h');
+
+  document.getElementById('dg-paper-save-custom-btn')?.addEventListener('click', () => {
+    const cfg = readControlsToConfig();
+    const isExistingCustom = cfg.paper.startsWith('custom:') && cfg.custom_papers?.[cfg.paper];
+    if (cpNameIn) cpNameIn.value = isExistingCustom ? (cfg.custom_papers[cfg.paper].name || '') : '';
+    if (cpWIn) cpWIn.value = cfg.paper_w_mm || 215.9;
+    if (cpHIn) cpHIn.value = cfg.paper_h_mm || 279.4;
+    cpModal?.classList.add('open');
+    cpNameIn?.focus();
+  });
+  document.getElementById('dg-cp-close')?.addEventListener('click', () => cpModal?.classList.remove('open'));
+  document.getElementById('dg-cp-cancel')?.addEventListener('click', () => cpModal?.classList.remove('open'));
+  cpModal?.addEventListener('click', (e) => { if (e.target === cpModal) cpModal.classList.remove('open'); });
+
+  document.getElementById('dg-cp-save')?.addEventListener('click', () => {
+    const cfg = ensureDgConfig();
+    const rawName = (cpNameIn?.value || '').trim() || 'Custom Sheet';
+    const w = clampPaperDim(cpWIn?.value, 210, 63.5);
+    const h = clampPaperDim(cpHIn?.value, 297, 88.9);
+    const slug = rawName.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || `size_${Date.now().toString(36)}`;
+    const key = `custom:${slug}`;
+    cfg.custom_papers = cfg.custom_papers || {};
+    cfg.custom_papers[key] = { name: rawName, w, h };
+    saveStoredCustomPapers(cfg.custom_papers);
+    cfg.paper = key;
+    renderPaperOptions(cfg);
+    syncPaperDimensionUi(cfg);
+    showBackOffsetControls(cfg);
+    cpModal?.classList.remove('open');
+    frontPage = 0;
+    backPage = 0;
+    persist();
+    refreshPreviews();
+    showToast(`Tamaño personalizado "${rawName}" (${fmtMm(w)}×${fmtMm(h)} mm) guardado.`);
+  });
+
+  document.getElementById('dg-paper-del-custom-btn')?.addEventListener('click', () => {
+    const cfg = ensureDgConfig();
+    const key = cfg.paper;
+    if (!key.startsWith('custom:') || !cfg.custom_papers?.[key]) return;
+    const label = cfg.custom_papers[key].name || key;
+    if (!confirm(`¿Eliminar el tamaño personalizado "${label}"?`)) return;
+    delete cfg.custom_papers[key];
+    saveStoredCustomPapers(cfg.custom_papers);
+    cfg.paper = 'a4';
+    renderPaperOptions(cfg);
+    syncPaperDimensionUi(cfg);
+    showBackOffsetControls(cfg);
+    frontPage = 0;
+    backPage = 0;
+    persist();
+    refreshPreviews();
+  });
+
+  ['dg-landscape', 'dg-spacing', 'dg-bleed', 'dg-cut', 'dg-cut-faces', 'dg-cut-color', 'dg-thickness', 'dg-mark-len', 'dg-duplex-flip', 'dg-dfc-backs'].forEach((id) => {
     document.getElementById(id).addEventListener('change', () => {
       const cfg = readControlsToConfig();
-      if (id === 'dg-paper' || id === 'dg-landscape') showBackOffsetControls(cfg);
+      if (id === 'dg-landscape') showBackOffsetControls(cfg);
       if (id === 'dg-cut') {
         const cutFacesEl = document.getElementById('dg-cut-faces');
         if (cutFacesEl) cutFacesEl.disabled = cfg.cut === 'none';
@@ -306,7 +559,7 @@ async function persist() {
 
   document.getElementById('dg-calibrate-btn')?.addEventListener('click', () => {
     const cfg = readControlsToConfig();
-    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&landscape=${cfg.landscape ? 'true' : 'false'}&card_spacing=${encodeURIComponent(cfg.card_spacing || 0)}&dpi=300`;
+    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&paper_w_mm=${encodeURIComponent(cfg.paper_w_mm)}&paper_h_mm=${encodeURIComponent(cfg.paper_h_mm)}&landscape=${cfg.landscape ? 'true' : 'false'}&card_spacing=${encodeURIComponent(cfg.card_spacing || 0)}&dpi=300`;
     window.open(url, '_blank');
   });
 
@@ -460,8 +713,21 @@ async function persist() {
 
   // Export Sheet DPI popup
   const exportModal = document.getElementById('dg-export-modal');
+  const exportFaceSel = document.getElementById('dg-export-face');
+  const exportInterleavedRow = document.getElementById('dg-export-interleaved-row');
+  const exportInterleavedCb = document.getElementById('dg-export-interleaved');
+
+  const syncExportFaceUi = () => {
+    if (exportInterleavedRow && exportFaceSel) {
+      exportInterleavedRow.style.display = exportFaceSel.value === 'both' ? 'flex' : 'none';
+    }
+  };
+  exportFaceSel?.addEventListener('change', syncExportFaceUi);
+  syncExportFaceUi();
+
   document.getElementById('dg-export-sheet-btn').addEventListener('click', () => {
     if (!getActiveRootDir()) return showToast('Primero crea o carga un proyecto en Home.');
+    syncExportFaceUi();
     exportModal.classList.add('open');
   });
   document.getElementById('dg-export-close').addEventListener('click', () => exportModal.classList.remove('open'));
@@ -539,7 +805,11 @@ async function persist() {
       root_dir: getActiveRootDir(),
       source_folder: cfg.source_folder,
       face,
+      combined_duplex: face === 'both' && Boolean(exportInterleavedCb?.checked),
       paper: cfg.paper,
+      paper_label: getActivePaperLabel(cfg),
+      paper_w_mm: cfg.paper_w_mm,
+      paper_h_mm: cfg.paper_h_mm,
       landscape: cfg.landscape,
       cut: cfg.cut,
       cut_faces: cfg.cut_faces || 'both',
@@ -582,18 +852,31 @@ async function persist() {
         data = await resp.json();
       }
       stopPolling();
-      if (!resp.ok) return showToast(data.detail || 'Error exportando hoja');
+      if (!resp.ok) {
+        const msg = data.detail || `Error exportando hoja (HTTP ${resp.status})`;
+        updateProgressUi({ percent: 0, message: `Error: ${msg}`, elapsed_s: (Date.now() - pollStartMs) / 1000, eta_s: 0 });
+        progEl.dataset.keepError = '1';
+        return showToast(msg);
+      }
+      delete progEl.dataset.keepError;
       updateProgressUi({ percent: 100, message: 'Completado', elapsed_s: (Date.now() - pollStartMs) / 1000, eta_s: 0 });
       await new Promise((r) => setTimeout(r, 250));
       exportModal.classList.remove('open');
-      showToast(`PDF generado en ${data.pdf_path}`);
+      if (Array.isArray(data.pdf_paths) && data.pdf_paths.length > 1) {
+        showToast(`${data.pdf_paths.length} PDFs generados (Fronts + Backs) en ${data.dest_dir}`);
+      } else {
+        showToast(`PDF generado en ${data.pdf_path}`);
+      }
     } catch (err) {
       stopPolling();
-      showToast(`Error exportando hoja: ${err.message || err}`);
+      const msg = err.message || String(err);
+      updateProgressUi({ percent: 0, message: `Error: ${msg}`, elapsed_s: (Date.now() - pollStartMs) / 1000, eta_s: 0 });
+      progEl.dataset.keepError = '1';
+      showToast(`Error exportando hoja: ${msg}`);
     } finally {
       stopPolling();
       setBusy(false);
-      progEl.style.display = 'none';
+      if (!progEl.dataset.keepError) progEl.style.display = 'none';
     }
   });
 })();

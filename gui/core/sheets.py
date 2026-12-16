@@ -5,16 +5,52 @@ from config import CARD_H_MM, CARD_W_MM, PAPER_SIZES
 from utils.conversions import mm_to_px, parse_hex, pt_to_px
 
 
+def resolve_paper_dimensions(
+    paper: str,
+    paper_w_mm: Optional[float] = None,
+    paper_h_mm: Optional[float] = None,
+) -> Tuple[float, float]:
+    """Resolve physical (width_mm, height_mm) in portrait base orientation.
+
+    Explicit positive paper_w_mm / paper_h_mm override preset dimensions (allowing edited A4/A3
+    dimensions as well as arbitrary custom sheet sizes).
+    """
+    if paper_w_mm is not None and paper_h_mm is not None:
+        try:
+            w = float(paper_w_mm)
+            h = float(paper_h_mm)
+        except (TypeError, ValueError):
+            w = h = 0.0
+        if w > 0 and h > 0:
+            if w > 2500.0 or h > 2500.0:
+                raise ValueError("Paper dimensions cannot exceed 2500 mm")
+            return (w, h)
+    if paper in PAPER_SIZES:
+        return PAPER_SIZES[paper]
+    if str(paper or "").startswith("custom"):
+        return PAPER_SIZES["a4"]
+    raise ValueError(f"Invalid paper size: {paper}")
+
+
 def compute_grid(paper_w_mm: float, paper_h_mm: float, card_spacing: float = 0.0) -> Tuple[int, int]:
     cols = int((paper_w_mm + card_spacing) // (CARD_W_MM + card_spacing))
     rows = int((paper_h_mm + card_spacing) // (CARD_H_MM + card_spacing))
     if cols < 1 or rows < 1:
-        raise ValueError("Paper size too small for one card")
+        raise ValueError("Paper size too small for one card (min 63.5 × 88.9 mm)")
     return cols, rows
 
 
-def sheet_geometry(paper: str, landscape: bool, dpi: int, card_spacing: float = 0.0):
-    paper_w_mm, paper_h_mm = PAPER_SIZES[paper]
+def sheet_geometry(
+    paper: str,
+    landscape: bool,
+    dpi: int,
+    card_spacing: float = 0.0,
+    paper_size_mm: Optional[Tuple[float, float]] = None,
+):
+    if paper_size_mm is not None:
+        paper_w_mm, paper_h_mm = resolve_paper_dimensions(paper, paper_size_mm[0], paper_size_mm[1])
+    else:
+        paper_w_mm, paper_h_mm = resolve_paper_dimensions(paper)
     if landscape:
         paper_w_mm, paper_h_mm = paper_h_mm, paper_w_mm
     cols, rows = compute_grid(paper_w_mm, paper_h_mm, card_spacing)
@@ -103,9 +139,10 @@ def generate_base_sheets(
     global_start_index: int = 0,
     back_offset_mm: Optional[Tuple[float, float]] = None,
     bleed_mm: float = 0.0,
+    paper_size_mm: Optional[Tuple[float, float]] = None,
 ) -> List[Image.Image]:
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
-        paper, landscape, dpi, card_spacing
+        paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
     )
     paper_w, _ = paper_px
     pitch_x = card_px[0] + gap_px
@@ -205,14 +242,23 @@ def generate_base_sheets(
     return sheets
 
 
-def _draw_duplex_arrow(canvas: Image.Image, paper: str, landscape: bool, dpi: int, card_spacing: float = 0.0) -> None:
+def _draw_duplex_arrow(
+    canvas: Image.Image,
+    paper: str,
+    landscape: bool,
+    dpi: int,
+    card_spacing: float = 0.0,
+    paper_size_mm: Optional[Tuple[float, float]] = None,
+) -> None:
     """Front sheet only: small gray arrow in the bottom margin pointing to the top edge.
 
     Duplex flip is over the TOP border (ImageOps.mirror of the back sheet), so the printed
     front is reinserted flipped upwards; the arrow marks that reinsertion direction.
     Sits outside the card grid so it never covers cards or cut marks.
     """
-    cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(paper, landscape, dpi, card_spacing)
+    cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
+        paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
+    )
     grid_bottom = margin_y + rows * card_px[1] + (rows - 1) * gap_px
     free_h = paper_px[1] - grid_bottom
     if free_h < 16:
@@ -241,13 +287,14 @@ def draw_cut_lines_on_canvas(
     is_back: bool = False,
     duplex_flip: bool = True,
     back_offset_mm: Optional[Tuple[float, float]] = None,
+    paper_size_mm: Optional[Tuple[float, float]] = None,
 ) -> Image.Image:
     if not is_back:
-        _draw_duplex_arrow(canvas, paper, landscape, dpi, card_spacing)
+        _draw_duplex_arrow(canvas, paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm)
     if cut == "none":
         return canvas
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
-        paper, landscape, dpi, card_spacing
+        paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
     )
     mark_px = mm_to_px(mark_len, dpi)
     line_width = pt_to_px(thickness, dpi)
@@ -316,6 +363,7 @@ def generate_sheets(
     global_start_index: int = 0,
     back_offset_mm: Optional[Tuple[float, float]] = None,
     bleed_mm: float = 0.0,
+    paper_size_mm: Optional[Tuple[float, float]] = None,
 ) -> List[Image.Image]:
     sheets = generate_base_sheets(
         images,
@@ -329,6 +377,7 @@ def generate_sheets(
         global_start_index=global_start_index,
         back_offset_mm=back_offset_mm,
         bleed_mm=bleed_mm,
+        paper_size_mm=paper_size_mm,
     )
     for canvas in sheets:
         draw_cut_lines_on_canvas(
@@ -344,5 +393,6 @@ def generate_sheets(
             is_back=is_back,
             duplex_flip=duplex_flip,
             back_offset_mm=back_offset_mm,
+            paper_size_mm=paper_size_mm,
         )
     return sheets

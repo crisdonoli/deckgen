@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from core.workspace import (
     check_dir_collision,
     create_project,
+    has_project_state,
     load_project_from_dir,
     normalize_loaded_state,
     pick_native_directory,
@@ -46,8 +47,22 @@ async def api_workspace_load(payload: Dict[str, Any] = Body(...)):
 async def api_workspace_load_json(payload: Dict[str, Any] = Body(...)):
     raw_state = payload.get("state")
     if not isinstance(raw_state, dict):
-        raise HTTPException(status_code=400, detail="Archivo state.json inválido.")
+        raise HTTPException(status_code=400, detail="Archivo de estado JSON inválido.")
     root_dir = (payload.get("root_dir") or raw_state.get("root_dir") or "").strip()
+    cb = raw_state.get("card_builder") if isinstance(raw_state.get("card_builder"), dict) else {}
+    is_split_project_doc = (
+        not isinstance(cb.get("cards"), list)
+        and not isinstance(raw_state.get("cards"), list)
+        and (raw_state.get("version") == 3 or "card_order" in cb)
+    )
+    if is_split_project_doc:
+        if root_dir and os.path.isdir(root_dir):
+            state = load_project_from_dir(root_dir)
+            return {"status": "ok", "state": state}
+        raise HTTPException(
+            status_code=400,
+            detail="Este archivo es state/project.json (formato multiarchivo). Selecciona la carpeta del proyecto con 'Select Root Directory'.",
+        )
     state = normalize_loaded_state(raw_state, fallback_root=root_dir or None)
     if root_dir and os.path.isdir(root_dir):
         state = save_project_state(root_dir, state)
@@ -104,7 +119,7 @@ async def api_fs_browse(path: str = Query(default="")):
             current = os.getcwd()
 
     dirs = []
-    has_state_json = os.path.isfile(os.path.join(current, "state.json"))
+    has_state_json = has_project_state(current)
     try:
         for entry in os.scandir(current):
             if entry.is_dir() and not entry.name.startswith("."):
