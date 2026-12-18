@@ -1,7 +1,7 @@
 import { iconSvg } from './icons.js?v=2';
 import { applyMaskToCanvas, drawArtInto, loadImageElement } from './crop_masks.js?v=6';
 import { createRecordingContext } from './canvas_recorder.js?v=1';
-import { getActiveRootDir } from './workspace_client.js?v=2';
+import { getActiveRootDir } from './workspace_client.js?v=24';
 
 function resolveArtSrc(rawUrl) {
   const s = String(rawUrl || '').trim();
@@ -374,6 +374,13 @@ export function normalizeManaCode(raw) {
   if (code === '∞') return 'inf';
   if (code === '12' || code === '½') return 'half';
   return code;
+}
+
+// MPlantin maps U+221E to an empty glyph, so a bare ∞ in rules text draws nothing.
+// Turn every ∞ not already inside braces into the {∞} symbol (assets: mana_symbols/inf.svg).
+export function symbolizeInfinity(text) {
+  if (!text) return text;
+  return String(text).replace(/\{∞\}|∞/g, '{∞}');
 }
 
 export function resolveManaSymbolUrl(raw) {
@@ -3724,13 +3731,13 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
     const titleText = card ? card.name : tl.title?.text;
     const manaText = card ? card.mana_cost : tl.mana_cost?.text;
     const typeText = card ? card.type_line : tl.type_line?.text;
-    const oracleText = card ? card.oracle_text : tl.oracle_text?.text;
+    const oracleText = symbolizeInfinity(card ? card.oracle_text : tl.oracle_text?.text);
     const flavorText = card ? card.flavor_text : tl.flavor_text?.text;
 
     const advTitleText = card?.adventure?.name ?? tl.adventure_title?.text ?? '';
     const advManaText = card?.adventure?.mana_cost ?? tl.adventure_mana_cost?.text ?? '';
     const advTypeText = card?.adventure?.type_line ?? tl.adventure_type_line?.text ?? '';
-    const advOracleText = card?.adventure?.oracle_text ?? tl.adventure_oracle_text?.text ?? '';
+    const advOracleText = symbolizeInfinity(card?.adventure?.oracle_text ?? tl.adventure_oracle_text?.text ?? '');
 
     const symbolImgMap = await preloadManaSymbolsFromTexts(manaText, oracleText, advManaText, advOracleText);
     if (oracleText && /^[+\-\u2212\u2013\u20140\[]/m.test(oracleText)) {

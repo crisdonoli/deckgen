@@ -931,6 +931,8 @@ def _layout_rich_paragraphs(
     total_h = 0
 
     if oracle_text:
+        # MPlantin maps U+221E to an empty glyph: draw a bare ∞ as the {∞} symbol.
+        oracle_text = re.sub(r"\{∞\}|∞", "{∞}", str(oracle_text))
         paragraphs = [p.strip() for p in str(oracle_text).split("\n") if p.strip()]
         badge_indent = int(round(font_size * 1.45))
         for p_idx, para in enumerate(paragraphs):

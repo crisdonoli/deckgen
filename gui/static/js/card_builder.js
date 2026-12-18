@@ -26,6 +26,7 @@ import {
   getSymbolsCatalog,
   isNicknameBarActive,
   normalizeManaCode,
+  symbolizeInfinity,
   renderLayerForEraser,
   renderProjectFace,
   prepareLayerDragSession,
@@ -37,8 +38,8 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=71';
-import { QuickEditor } from './modules/quick_editor.js?v=10';
+} from './modules/layer_manager.js?v=73';
+import { QuickEditor } from './modules/quick_editor.js?v=12';
 
 initThemeAndNavbar('card-builder');
 
@@ -1585,6 +1586,7 @@ function measureOracleBlockHeight(targetCtx, oracleText, flavorText, boxW, fontS
 }
 
 function drawRichOracleText(targetCtx, oracleText, flavorText, box) {
+  oracleText = symbolizeInfinity(oracleText);
   let fontSize = box.font_size || 24;
   const textColor = box.color || '#111111';
   const maxW = box.w;
