@@ -1,6 +1,6 @@
 import { iconSvg } from './icons.js?v=2';
 import { applyMaskToCanvas, drawArtInto, loadImageElement } from './crop_masks.js?v=6';
-import { createRecordingContext } from './canvas_recorder.js?v=1';
+import { createRecordingContext } from './canvas_recorder.js?v=2';
 import { getActiveRootDir } from './workspace_client.js?v=24';
 
 function resolveArtSrc(rawUrl) {
@@ -2595,14 +2595,22 @@ function drawLoyaltyIcon(ctx, cx, cy, w, h, dir, label) {
   ctx.restore();
 }
 
-function layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, fontSize, symbolImgMap) {
+// letterSpacingPct: % of the font size added after every character (canvas letterSpacing),
+// for oracle and flavor text. Word spaces and mana symbols keep their width.
+// lineSpacingPct: line height in % of the default (100 = default), for rules and flavor lines;
+// the extra gap between paragraphs is unchanged.
+function layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, fontSize, symbolImgMap, letterSpacingPct = 0, lineSpacingPct = 100) {
+  const pct = Number.isFinite(Number(letterSpacingPct)) ? Number(letterSpacingPct) : 0;
+  const ls = (pct / 100) * fontSize;
+  const lineK = Number(lineSpacingPct) > 0 ? Number(lineSpacingPct) / 100 : 1;
   const symSize = Math.max(14, Math.round(fontSize * 0.88));
-  const lineH = Math.round(fontSize * 1.22);
+  const lineH = Math.round(fontSize * 1.22 * lineK);
   const paraGap = Math.round(fontSize * 0.28);
   const italicSize = Math.max(14, Math.round(fontSize * 0.94));
-  const fLineH = Math.round(italicSize * 1.18);
+  const fLineH = Math.round(italicSize * 1.18 * lineK);
 
   ctx.font = `${fontSize}px "MPlantinLocal", Georgia, serif`;
+  ctx.letterSpacing = '0px';
   const spaceW = ctx.measureText(' ').width;
 
   const blocks = [];
@@ -2621,8 +2629,10 @@ function layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, fontSize, symb
         wTotal += w;
       } else {
         ctx.font = `${fontSize}px "MPlantinLocal", Georgia, serif`;
+        ctx.letterSpacing = `${ls}px`;
         const w = ctx.measureText(part).width;
-        tokens.push({ kind: 'text', text: part, width: w });
+        ctx.letterSpacing = '0px';
+        tokens.push({ kind: 'text', text: part, width: w, ls });
         wTotal += w;
       }
     }
@@ -2685,6 +2695,8 @@ function layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, fontSize, symb
       totalH += sepH;
     }
     ctx.font = `italic ${italicSize}px "MPlantinLocal", Georgia, serif`;
+    const fls = (pct / 100) * italicSize;
+    ctx.letterSpacing = `${fls}px`;
     String(flavorText).split('\n').forEach((para) => {
       const words = para.trim().split(/\s+/).filter(Boolean);
       if (!words.length) return;
@@ -2694,14 +2706,15 @@ function layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, fontSize, symb
         if (ctx.measureText(probe).width <= maxW) {
           line = probe;
         } else {
-          blocks.push({ kind: 'flavor_line', text: line, height: fLineH, size: italicSize });
+          blocks.push({ kind: 'flavor_line', text: line, height: fLineH, size: italicSize, ls: fls });
           totalH += fLineH;
           line = words[i];
         }
       }
-      blocks.push({ kind: 'flavor_line', text: line, height: fLineH, size: italicSize });
+      blocks.push({ kind: 'flavor_line', text: line, height: fLineH, size: italicSize, ls: fls });
       totalH += fLineH;
     });
+    ctx.letterSpacing = '0px';
   }
 
   return { blocks, totalH, fontSize, italicSize };
@@ -2712,13 +2725,15 @@ function drawRichRulesBox(ctx, oracleText, flavorText, geometry, colorHex, symbo
   const y = Number(geometry?.y || 1328);
   const maxW = Number(geometry?.max_w || geometry?.width || geometry?.w || 1242);
   const maxH = Number(geometry?.height || geometry?.h || 604);
-  let chosenSize = Math.min(Number(geometry?.size || geometry?.font_size || 62), 64);
+  let chosenSize = Math.min(Number(geometry?.size || geometry?.font_size || 62), 96);
   const minSize = 24;
+  const spacingPct = Number(geometry?.letter_spacing_pct || 0);
+  const linePct = Number(geometry?.line_spacing_pct || 100);
 
-  let layout = layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, chosenSize, symbolImgMap);
+  let layout = layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, chosenSize, symbolImgMap, spacingPct, linePct);
   while (chosenSize > minSize && layout.totalH > maxH) {
     chosenSize -= 2;
-    layout = layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, chosenSize, symbolImgMap);
+    layout = layoutRichRulesBlocks(ctx, oracleText, flavorText, maxW, chosenSize, symbolImgMap, spacingPct, linePct);
   }
 
   let curY = y + Math.max(0, Math.floor((maxH - layout.totalH) / 2));
@@ -2750,6 +2765,7 @@ function drawRichRulesBox(ctx, oracleText, flavorText, geometry, colorHex, symbo
       prevWasLoyalty = false;
       ctx.save();
       ctx.font = `italic ${blk.size}px "MPlantinLocal", Georgia, serif`;
+      ctx.letterSpacing = `${blk.ls || 0}px`;
       ctx.fillStyle = colorHex;
       applyShadowIfLight(ctx, colorHex);
       ctx.textAlign = 'left';
@@ -2783,6 +2799,7 @@ function drawRichRulesBox(ctx, oracleText, flavorText, geometry, colorHex, symbo
           if (tok.kind === 'text') {
             ctx.save();
             ctx.font = `${chosenSize}px "MPlantinLocal", Georgia, serif`;
+            ctx.letterSpacing = `${tok.ls || 0}px`;
             ctx.fillStyle = colorHex;
             applyShadowIfLight(ctx, colorHex);
             ctx.textAlign = 'left';
@@ -2819,6 +2836,7 @@ function drawRichRulesBox(ctx, oracleText, flavorText, geometry, colorHex, symbo
         if (tok.kind === 'text') {
           ctx.save();
           ctx.font = `${chosenSize}px "MPlantinLocal", Georgia, serif`;
+          ctx.letterSpacing = `${tok.ls || 0}px`;
           ctx.fillStyle = colorHex;
           applyShadowIfLight(ctx, colorHex);
           ctx.textAlign = 'left';
@@ -2851,6 +2869,7 @@ function drawRichRulesBox(ctx, oracleText, flavorText, geometry, colorHex, symbo
   }
 
   ctx.restore();
+  ctx.letterSpacing = '0px';
 }
 
 function splitFromFace(face) {
@@ -3838,6 +3857,8 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
             w: Math.round(Number(L.oracle_box.w || 621) * sx),
             h: Math.round(Number(L.oracle_box.h || 302) * sy),
             size: Math.round(Number(L.oracle_box.font_size || 30) * sx),
+            letter_spacing_pct: Number(L.oracle_box.letter_spacing || 0),
+            line_spacing_pct: Number(L.oracle_box.line_spacing || 100),
           }
         : (tl.oracle_text?.bounds || tl.flavor_text?.bounds || { x: 129, y: 1324, w: 1242, h: 604, size: 62 });
       const oracleColor = L?.oracle_box?.color || defColor;
@@ -3903,6 +3924,8 @@ export async function renderProjectFace(face, canvasEl, opts = {}) {
               w: Math.round(Number(L.adventure_oracle_box.w || 292) * sx),
               h: Math.round(Number(L.adventure_oracle_box.h || 192) * sy),
               size: Math.round(Number(L.adventure_oracle_box.font_size || 26) * sx),
+              letter_spacing_pct: Number(L.adventure_oracle_box.letter_spacing || 0),
+              line_spacing_pct: Number(L.adventure_oracle_box.line_spacing || 100),
             }
           : { x: 118, y: 1516, w: 602, h: 400, size: 52 };
         drawRichRulesBox(ctx, advOracleText, '', advRulesBounds, L?.adventure_oracle_box?.color || defColor, symbolImgMap);

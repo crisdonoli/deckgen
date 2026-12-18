@@ -115,7 +115,7 @@
       word-break: break-word;
     }
   </style>
-  <script type="module" src="/static/js/card_builder.js?v=115"></script>
+  <script type="module" src="/static/js/card_builder.js?v=117"></script>
 </head>
 <body>
   $navbar
@@ -503,6 +503,16 @@
                     <input type="color" id="cb-color-oracle" value="#111111" style="width:26px; height:20px; border:none; background:none; cursor:pointer;">
                   </label>
                 </div>
+                <div class="row-between" style="margin-top:6px; gap:6px;">
+                  <label class="row" style="font-size:10.5px; gap:4px;" title="Letter spacing (tracking) in % of the text size: negative brings letters closer">
+                    <span>Letter spacing %</span>
+                    <input type="number" class="input cb-text-spacing-input" data-spacing-key="oracle_box" data-spacing-prop="letter_spacing" min="-15" max="15" step="0.5" value="0" style="width:58px;">
+                  </label>
+                  <label class="row" style="font-size:10.5px; gap:4px;" title="Line spacing in % of the default: 100 = default, lower brings lines closer">
+                    <span>Line spacing %</span>
+                    <input type="number" class="input cb-text-spacing-input" data-spacing-key="oracle_box" data-spacing-prop="line_spacing" min="70" max="160" step="1" value="100" style="width:58px;">
+                  </label>
+                </div>
               </div>
 
               <div class="cb-text-group" data-text-key="pt_text">
@@ -587,6 +597,16 @@
                   <label class="row" style="font-size:10.5px; gap:4px;">
                     <span>Color</span>
                     <input type="color" id="cb-color-adv-oracle" value="#111111" style="width:26px; height:20px; border:none; background:none; cursor:pointer;">
+                  </label>
+                </div>
+                <div class="row-between" style="margin-top:6px; gap:6px;">
+                  <label class="row" style="font-size:10.5px; gap:4px;" title="Letter spacing (tracking) in % of the text size: negative brings letters closer">
+                    <span>Letter spacing %</span>
+                    <input type="number" class="input cb-text-spacing-input" data-spacing-key="adventure_oracle_box" data-spacing-prop="letter_spacing" min="-15" max="15" step="0.5" value="0" style="width:58px;">
+                  </label>
+                  <label class="row" style="font-size:10.5px; gap:4px;" title="Line spacing in % of the default: 100 = default, lower brings lines closer">
+                    <span>Line spacing %</span>
+                    <input type="number" class="input cb-text-spacing-input" data-spacing-key="adventure_oracle_box" data-spacing-prop="line_spacing" min="70" max="160" step="1" value="100" style="width:58px;">
                   </label>
                 </div>
               </div>

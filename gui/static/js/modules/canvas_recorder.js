@@ -39,7 +39,11 @@ function textOp(ctx, text, x, y, maxWidth) {
   let left = Number(x);
   if (align === 'center') left -= width / 2;
   else if (align === 'right' || align === 'end') left -= width;
-  return { op: 'text', text: str, x: left, y: baselineY, width, font: ctx.font };
+  const op = { op: 'text', text: str, x: left, y: baselineY, width, font: ctx.font };
+  // canvas letterSpacing (e.g. "-2.5px"); the measured width above already includes it.
+  const ls = parseFloat(ctx.letterSpacing);
+  if (Number.isFinite(ls) && ls !== 0) op.letter_spacing = ls;
+  return op;
 }
 
 export function createRecordingContext(ctx) {

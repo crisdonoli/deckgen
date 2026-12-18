@@ -425,12 +425,26 @@ def _draw_text(canvas, op, state, warnings):
         return
     ss = _get_supersample()
     ascent, descent = font.getmetrics()
-    natural = font.getlength(text) / float(ss)
-    pad = stroke + 4 * ss
-    big_w = int(math.ceil(font.getlength(text))) + 2 * pad
+    # canvas letterSpacing: added after every character (browser semantics, included in width).
+    spacing = float(op.get("letter_spacing") or 0.0) * ss
+    if spacing:
+        advances = [font.getlength(ch) + spacing for ch in text]
+        run_w = sum(advances)
+    else:
+        run_w = font.getlength(text)
+    natural = run_w / float(ss)
+    pad = stroke + 4 * ss + int(math.ceil(abs(min(spacing, 0.0)))) * 2
+    big_w = int(math.ceil(max(run_w, font.getlength(text)))) + 2 * pad
     big_h = ascent + descent + 2 * pad
     big = Image.new("L", (big_w, big_h), 0)
-    ImageDraw.Draw(big).text((pad, pad + ascent), text, font=font, fill=255, anchor="ls", stroke_width=stroke, stroke_fill=255)
+    draw = ImageDraw.Draw(big)
+    if spacing:
+        cx = float(pad)
+        for ch, adv in zip(text, advances):
+            draw.text((cx, pad + ascent), ch, font=font, fill=255, anchor="ls", stroke_width=stroke, stroke_fill=255)
+            cx += adv
+    else:
+        draw.text((pad, pad + ascent), text, font=font, fill=255, anchor="ls", stroke_width=stroke, stroke_fill=255)
     # Match the width the browser measured (kerning/hinting differ slightly between engines,
     # and fillText's maxWidth condenses text horizontally).
     target_w = float(op.get("width") or natural)
@@ -510,6 +524,8 @@ def _scaled_op(op: dict, s: float) -> dict:
             out["v"] = _scale_font(op.get("v"), s)
     elif name == "text":
         out["x"], out["y"], out["width"] = num(op.get("x") or 0), num(op.get("y") or 0), num(op.get("width") or 0)
+        if op.get("letter_spacing"):
+            out["letter_spacing"] = num(float(op["letter_spacing"]))
         out["font"] = _scale_font(op.get("font"), s)
     return out
 

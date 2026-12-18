@@ -38,8 +38,8 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=73';
-import { QuickEditor } from './modules/quick_editor.js?v=12';
+} from './modules/layer_manager.js?v=75';
+import { QuickEditor } from './modules/quick_editor.js?v=14';
 
 initThemeAndNavbar('card-builder');
 
@@ -3944,6 +3944,12 @@ function bindDetailEvents() {
   const toolOfficialBtn = document.getElementById('cb-tool-official-btn');
   let activeTextPopoverKey = 'title';
 
+  // Rules-box spacing controls (layout.<box>.letter_spacing / line_spacing), in %.
+  const TEXT_SPACING_PROPS = {
+    letter_spacing: { min: -15, max: 15, def: 0 },
+    line_spacing: { min: 70, max: 160, def: 100 },
+  };
+
   function syncTextSizeInputs(card) {
     if (!card) return;
     const L = ensureCardLayout(card);
@@ -3955,6 +3961,11 @@ function bindDetailEvents() {
       else if (k === 'official_title') inp.value = Math.round(toRes.official?.font_size ?? (L.official_title?._custom_size ? L.official_title.font_size : (supportsNicknameBar(currentProjectFace(), card) && !card.hidden_layers?.nickname_box ? 20 : 17)));
       else if (k === 'title') inp.value = Math.round(toRes.title?.font_size ?? L.title?.font_size ?? 32);
       else if (L[k]) inp.value = Math.round(L[k].font_size ?? 24);
+    });
+    document.querySelectorAll('.cb-text-spacing-input').forEach((inp) => {
+      const spec = TEXT_SPACING_PROPS[inp.dataset.spacingProp] || TEXT_SPACING_PROPS.letter_spacing;
+      const v = Number(L[inp.dataset.spacingKey]?.[inp.dataset.spacingProp || 'letter_spacing']);
+      inp.value = Number.isFinite(v) ? v : spec.def;
     });
     const nickBarCheck = document.getElementById('cb-official-nickname-bar');
     if (nickBarCheck) {
@@ -4038,6 +4049,23 @@ function bindDetailEvents() {
         L[k].font_size = Math.max(10, Math.min(72, val));
         if (k === 'official_title') L[k]._custom_size = true;
       }
+      scheduleRender(card);
+      persistState(true);
+    });
+  });
+
+  document.querySelectorAll('.cb-text-spacing-input').forEach((inp) => {
+    inp.addEventListener('focus', () => { const c = getActiveCard(); if (c) pushUndoState(c); });
+    inp.addEventListener('input', () => {
+      const card = getActiveCard();
+      if (!card) return;
+      const L = ensureCardLayout(card);
+      const k = inp.dataset.spacingKey;
+      const prop = inp.dataset.spacingProp || 'letter_spacing';
+      const spec = TEXT_SPACING_PROPS[prop];
+      const val = parseFloat(String(inp.value).replace(',', '.'));
+      if (!spec || !Number.isFinite(val) || !L[k]) return;
+      L[k][prop] = Math.max(spec.min, Math.min(spec.max, val));
       scheduleRender(card);
       persistState(true);
     });
