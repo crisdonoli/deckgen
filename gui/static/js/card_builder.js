@@ -2653,6 +2653,11 @@ const BASIC_LAND_ALIASES = {
   'yermos nevados': 'Snow-Covered Wastes',
 };
 
+// Card-name key for matching .txt entries against cards on the board (case/space-insensitive).
+function normalizeCardName(name) {
+  return String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 function normalizeBasicLandName(rawName) {
   if (!rawName) return null;
   const cleaned = String(rawName)
