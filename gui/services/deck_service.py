@@ -201,6 +201,13 @@ def build_deck_sheets(
     paper_w_mm: Optional[float] = None,
     paper_h_mm: Optional[float] = None,
     shared_render_cache: Optional[Dict[Optional[str], Image.Image]] = None,
+    excluded_cards: Optional[List[str]] = None,
+    extra_cards: Optional[List[str]] = None,
+    force_generic_back: bool = False,
+    gap_visible: bool = True,
+    gap_color: str = "#000000",
+    bleed_visible: bool = True,
+    bleed_color: str = "#000000",
 ) -> Tuple[List[Image.Image], Dict[str, Any]]:
     base_w_mm, base_h_mm = resolve_paper_dimensions(paper, paper_w_mm, paper_h_mm)
     paper_size_mm = (base_w_mm, base_h_mm)
@@ -218,7 +225,9 @@ def build_deck_sheets(
     )
     sheet_capacity = cols * rows
 
-    front_pdfs, did_bg_convert = collect_card_sources(source_dir, progress_cb=progress_cb)
+    raw_folder_pdfs, did_bg_convert = collect_card_sources(source_dir, progress_cb=progress_cb)
+    excluded_set = {os.path.basename(str(x).strip()).lower() for x in (excluded_cards or []) if str(x or "").strip()}
+    front_pdfs = [f for f in raw_folder_pdfs if os.path.basename(f).lower() not in excluded_set]
     custom_map = custom_backs or {}
 
     # Double-faced cards printed back-to-back: the back face file leaves the fronts and
@@ -255,16 +264,44 @@ def build_deck_sheets(
         if found and os.path.normcase(os.path.abspath(found)) != os.path.normcase(os.path.abspath(f)):
             paired_back_for[stem] = found
 
+    slot_sources: List[Dict[str, Any]] = []
     if card_counts:
         expanded_fronts: List[str] = []
         for f in front_pdfs:
-            stem = os.path.splitext(os.path.basename(f))[0]
+            base = os.path.basename(f)
+            stem = os.path.splitext(base)[0]
             try:
                 copies = max(1, int(card_counts.get(stem, 1)))
             except (TypeError, ValueError):
                 copies = 1
             expanded_fronts.extend([f] * copies)
+            for _ in range(copies):
+                slot_sources.append({"kind": "folder", "key": base, "extra_index": None})
         front_pdfs = expanded_fronts
+    else:
+        for f in front_pdfs:
+            slot_sources.append({"kind": "folder", "key": os.path.basename(f), "extra_index": None})
+
+    # Append extra cards added from outside source_dir (automatically packed into the grid)
+    valid_extra_count = 0
+    for extra_idx, raw_extra in enumerate(extra_cards or []):
+        raw_str = str(raw_extra or "").strip()
+        if not raw_str:
+            continue
+        resolved_extra = resolve_project_path(root_dir, raw_str) or (raw_str if os.path.isfile(raw_str) else None)
+        if not resolved_extra or not os.path.isfile(resolved_extra):
+            continue
+        ext_low = os.path.splitext(resolved_extra)[1].lower()
+        if ext_low != ".pdf" and ext_low not in IMAGE_EXTS:
+            continue
+        front_pdfs.append(resolved_extra)
+        slot_sources.append({"kind": "extra", "key": raw_str, "extra_index": extra_idx})
+        valid_extra_count += 1
+        extra_stem = os.path.splitext(os.path.basename(resolved_extra))[0]
+        if extra_stem not in paired_back_for:
+            found_eb = _paired_back(extra_stem)
+            if found_eb and os.path.normcase(os.path.abspath(found_eb)) != os.path.normcase(os.path.abspath(resolved_extra)):
+                paired_back_for[extra_stem] = found_eb
 
     back_refs = read_deck_back_refs_light(root_dir)
     state_cb_default_back = back_refs["cb_default_back"]
@@ -305,6 +342,15 @@ def build_deck_sheets(
                 if resolved_cb:
                     files_list.append(resolved_cb)
                     slot_back_kinds.append("custom")
+                    continue
+                if force_generic_back:
+                    dfc_only = dfc_back_for.get(stem)
+                    if dfc_only and os.path.isfile(dfc_only):
+                        files_list.append(dfc_only)
+                        slot_back_kinds.append("transform")
+                    else:
+                        files_list.append(g_back)
+                        slot_back_kinds.append("default")
                     continue
                 cb_card_back = resolve_project_path(root_dir, state_cb_card_backs.get(stem))
                 if cb_card_back:
@@ -383,6 +429,10 @@ def build_deck_sheets(
             back_offset_mm=back_offset_mm,
             bleed_mm=bleed_mm,
             paper_size_mm=paper_size_mm,
+            gap_visible=gap_visible,
+            gap_color=gap_color,
+            bleed_visible=bleed_visible,
+            bleed_color=bleed_color,
         )
 
     front_of = {back: front for front, back in dfc_pairs.items()}
@@ -425,6 +475,7 @@ def build_deck_sheets(
         abs_idx = start_idx + idx
         front_base = os.path.basename(front_pdfs[abs_idx]) if abs_idx < len(front_pdfs) else slot_keys[abs_idx]
         front_stem = os.path.splitext(front_base)[0]
+        src_info = slot_sources[abs_idx] if abs_idx < len(slot_sources) else {"kind": "blank", "key": None, "extra_index": None}
         slots_meta.append({
             "index": abs_idx,
             "scale_key": slot_keys[abs_idx],
@@ -432,6 +483,9 @@ def build_deck_sheets(
             "back_kind": slot_back_kinds[abs_idx] if (face == "backs" and abs_idx < len(slot_back_kinds)) else None,
             "has_dfc_back": bool(front_stem in dfc_back_for or front_stem in paired_back_for),
             "dfc": _slot_dfc(abs_idx),
+            "source_kind": src_info["kind"],
+            "card_key": src_info["key"],
+            "extra_index": src_info["extra_index"],
             "name": os.path.basename(slice_files[idx]) if slice_files[idx] else f"Slot {abs_idx + 1}",
             "x_pct": round(x / pw, 5),
             "y_pct": round(yf / ph, 5),
@@ -443,11 +497,18 @@ def build_deck_sheets(
     meta = {
         "page": safe_page,
         "total_pages": total_pages,
-        "total_cards": total_cards,
+        "total_cards": len(front_pdfs),
+        "folder_cards_total": len(raw_folder_pdfs),
+        "excluded_count": len(raw_folder_pdfs) - sum(1 for f in raw_folder_pdfs if os.path.basename(f).lower() not in excluded_set),
+        "extra_count": valid_extra_count,
         "cols": cols,
         "rows": rows,
         "paper_w_mm": base_w_mm,
         "paper_h_mm": base_h_mm,
+        "margin_x_pct": round(margin_x / pw, 5),
+        "margin_y_pct": round(margin_y / ph, 5),
+        "grid_w_pct": round((cols * card_px[0] + max(0, cols - 1) * gap_px) / pw, 5),
+        "grid_h_pct": round((rows * card_px[1] + max(0, rows - 1) * gap_px) / ph, 5),
         "did_background_convert": did_bg_convert,
         "slots": slots_meta,
     }

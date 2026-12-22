@@ -182,6 +182,13 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
     dfc_as_backs = bool(payload.get("dfc_backs"))
     back_offset_mm = (payload.get("back_offset_x", 0.0), payload.get("back_offset_y", 0.0))
     bleed_mm = float(payload.get("bleed_mm", 0.0) or 0.0)
+    excluded_cards = payload.get("excluded_cards") or []
+    extra_cards = payload.get("extra_cards") or []
+    force_generic_back = bool(payload.get("force_generic_back", False))
+    gap_visible = bool(payload.get("gap_visible", True))
+    gap_color = str(payload.get("gap_color") or "#000000")
+    bleed_visible = bool(payload.get("bleed_visible", True))
+    bleed_color = str(payload.get("bleed_color") or "#000000")
 
     loop = asyncio.get_running_loop()
     try:
@@ -213,6 +220,13 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
                 root_dir=root_dir,
                 paper_w_mm=paper_w_mm,
                 paper_h_mm=paper_h_mm,
+                excluded_cards=excluded_cards,
+                extra_cards=extra_cards,
+                force_generic_back=force_generic_back,
+                gap_visible=gap_visible,
+                gap_color=gap_color,
+                bleed_visible=bleed_visible,
+                bleed_color=bleed_color,
             ),
         )
     except Exception as exc:
@@ -271,6 +285,13 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     back_offset_mm = (payload.get("back_offset_x", 0.0), payload.get("back_offset_y", 0.0))
     bleed_mm = float(payload.get("bleed_mm", 0.0) or 0.0)
     combined_duplex = bool(payload.get("combined_duplex", False))
+    excluded_cards = payload.get("excluded_cards") or []
+    extra_cards = payload.get("extra_cards") or []
+    force_generic_back = bool(payload.get("force_generic_back", False))
+    gap_visible = bool(payload.get("gap_visible", True))
+    gap_color = str(payload.get("gap_color") or "#000000")
+    bleed_visible = bool(payload.get("bleed_visible", True))
+    bleed_color = str(payload.get("bleed_color") or "#000000")
     collision_mode = payload.get("collision_mode")  # None | "check" | "overwrite" | "version"
 
     export_base_name = f"{face}_{paper_slug}"
@@ -308,6 +329,13 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
         bleed_mm=bleed_mm,
         card_counts=card_counts,
         root_dir=root_dir,
+        excluded_cards=excluded_cards,
+        extra_cards=extra_cards,
+        force_generic_back=force_generic_back,
+        gap_visible=gap_visible,
+        gap_color=gap_color,
+        bleed_visible=bleed_visible,
+        bleed_color=bleed_color,
     )
 
     loop = asyncio.get_running_loop()
@@ -801,3 +829,102 @@ async def api_deck_card_thumb(path: str = Query(...)):
 
     with open(thumb_path, "rb") as f:
         return Response(content=f.read(), media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/upload-extra-cards")
+async def api_deck_upload_extra_cards(
+    files: List[UploadFile] = File(...),
+    root_dir: str = Form(""),
+):
+    root_dir = (root_dir or "").strip()
+    if not root_dir or not os.path.isdir(root_dir):
+        raise HTTPException(status_code=400, detail="Active project root_dir is required.")
+
+    extra_dir = os.path.join(root_dir, "cards", "extra_cards")
+    os.makedirs(extra_dir, exist_ok=True)
+    valid_exts = (".pdf",) + IMAGE_EXTS
+    added: List[Dict[str, str]] = []
+    skipped: List[str] = []
+
+    for f in files:
+        raw_name = os.path.basename(f.filename or "card.png")
+        ext = os.path.splitext(raw_name)[1].lower()
+        if ext not in valid_exts:
+            skipped.append(raw_name)
+            continue
+        stem = re.sub(r"[^a-zA-Z0-9._-]+", "_", os.path.splitext(raw_name)[0]).strip("._") or "card"
+        cand = os.path.join(extra_dir, f"{stem}{ext}")
+        idx = 1
+        while os.path.exists(cand):
+            cand = os.path.join(extra_dir, f"{stem}_{idx}{ext}")
+            idx += 1
+        data = await f.read()
+        with open(cand, "wb") as out:
+            out.write(data)
+        added.append({
+            "name": os.path.splitext(os.path.basename(cand))[0],
+            "filename": os.path.basename(cand),
+            "path": cand,
+            "rel_path": to_project_rel_path(root_dir, cand),
+        })
+
+    if not added:
+        raise HTTPException(status_code=400, detail="No se subió ningún archivo válido (PDF/PNG/JPG/WEBP).")
+    return {"status": "ok", "added": added, "skipped": skipped}
+
+
+@router.post("/sheet-cards")
+async def api_deck_sheet_cards(payload: Dict[str, Any] = Body(...)):
+    from services.deck_service import collect_card_sources
+
+    root_dir = (payload.get("root_dir") or "").strip()
+    raw_source = (payload.get("source_folder") or "").strip()
+    source_dir = resolve_project_path(root_dir, raw_source, allow_dir=True) or raw_source
+    if not source_dir and root_dir:
+        cand = os.path.join(root_dir, "cards", "fronts")
+        if os.path.isdir(cand):
+            source_dir = cand
+
+    excluded_raw = payload.get("excluded_cards") or []
+    excluded_set = {os.path.basename(str(x).strip()).lower() for x in excluded_raw if str(x or "").strip()}
+    extra_raw = payload.get("extra_cards") or []
+
+    folder_items: List[Dict[str, Any]] = []
+    if source_dir and os.path.isdir(source_dir):
+        folder_pdfs, _ = collect_card_sources(source_dir)
+        for fp in folder_pdfs:
+            fname = os.path.basename(fp)
+            folder_items.append({
+                "kind": "folder",
+                "key": fname,
+                "name": os.path.splitext(fname)[0],
+                "filename": fname,
+                "excluded": fname.lower() in excluded_set,
+                "thumb_url": f"/api/deck/card-thumb?path={urllib.parse.quote(fp)}&v={int(os.path.getmtime(fp))}",
+            })
+
+    extra_items: List[Dict[str, Any]] = []
+    for idx, raw_extra in enumerate(extra_raw):
+        raw_str = str(raw_extra or "").strip()
+        if not raw_str:
+            continue
+        resolved = resolve_project_path(root_dir, raw_str) or (raw_str if os.path.isfile(raw_str) else None)
+        exists = bool(resolved and os.path.isfile(resolved))
+        fname = os.path.basename(resolved or raw_str)
+        extra_items.append({
+            "kind": "extra",
+            "extra_index": idx,
+            "key": raw_str,
+            "name": os.path.splitext(fname)[0],
+            "filename": fname,
+            "exists": exists,
+            "thumb_url": (
+                f"/api/deck/card-thumb?path={urllib.parse.quote(resolved)}&v={int(os.path.getmtime(resolved))}"
+                if exists else ""
+            ),
+        })
+
+    return {
+        "folder_cards": folder_items,
+        "extra_cards": extra_items,
+    }

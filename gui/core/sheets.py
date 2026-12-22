@@ -140,6 +140,10 @@ def generate_base_sheets(
     back_offset_mm: Optional[Tuple[float, float]] = None,
     bleed_mm: float = 0.0,
     paper_size_mm: Optional[Tuple[float, float]] = None,
+    gap_visible: bool = True,
+    gap_color: str = "#000000",
+    bleed_visible: bool = True,
+    bleed_color: str = "#000000",
 ) -> List[Image.Image]:
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
         paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
@@ -155,6 +159,14 @@ def generate_base_sheets(
         bleed_px = mm_to_px(max(0.0, min(5.0, float(bleed_mm or 0.0))), dpi)
     except (TypeError, ValueError):
         bleed_px = 0
+    try:
+        gap_rgb = parse_hex(gap_color or "#000000")
+    except Exception:
+        gap_rgb = (0, 0, 0)
+    try:
+        bleed_rgb = parse_hex(bleed_color or "#000000")
+    except Exception:
+        bleed_rgb = (0, 0, 0)
 
     for sheet_idx in range(0, len(images), cards_per_sheet):
         canvas = Image.new("RGB", paper_px, (255, 255, 255))
@@ -183,9 +195,20 @@ def generate_base_sheets(
             placed.append((img_to_paste, px, py))
             placed_grid[(row, col)] = (px, py, img_to_paste.width, img_to_paste.height)
 
-        # Paint black separation gutters between adjacent cards when card_spacing > 0
-        # so the gap between cards is black instead of white (and stays mirror-symmetric).
+        # Outer bleed border: drawn under cards and gap gutters so bleed frames outer edges.
+        if bleed_visible and bleed_px > 0:
+            draw = ImageDraw.Draw(canvas)
+            for img_to_paste, x, y in placed:
+                draw.rectangle(
+                    [x - bleed_px, y - bleed_px, x + img_to_paste.width + bleed_px - 1, y + img_to_paste.height + bleed_px - 1],
+                    fill=bleed_rgb,
+                )
+
+        # Paint separation gutters between adjacent cards when card_spacing > 0:
+        # when gap_visible is True use gap_rgb; when False paint white so outer bleed
+        # never leaks into the interior gaps between cards.
         if gap_px > 0 and placed_grid:
+            gutter_fill = gap_rgb if gap_visible else (255, 255, 255)
             draw = ImageDraw.Draw(canvas)
             for (r, c), (x1, y1, w1, h1) in placed_grid.items():
                 right_neighbor = placed_grid.get((r, c + 1))
@@ -196,7 +219,7 @@ def generate_base_sheets(
                     gy0 = min(y1, y2)
                     gy1 = max(y1 + h1, y2 + h2) - 1
                     if gx0 <= gx1 and gy0 <= gy1:
-                        draw.rectangle([gx0, gy0, gx1, gy1], fill=(0, 0, 0))
+                        draw.rectangle([gx0, gy0, gx1, gy1], fill=gutter_fill)
 
                 bottom_neighbor = placed_grid.get((r + 1, c))
                 if bottom_neighbor is not None:
@@ -206,7 +229,7 @@ def generate_base_sheets(
                     gy0 = min(y1 + h1, y2 + h2)
                     gy1 = max(y1, y2) - 1
                     if gx0 <= gx1 and gy0 <= gy1:
-                        draw.rectangle([gx0, gy0, gx1, gy1], fill=(0, 0, 0))
+                        draw.rectangle([gx0, gy0, gx1, gy1], fill=gutter_fill)
 
                 diag_neighbor = placed_grid.get((r + 1, c + 1))
                 if right_neighbor is not None and bottom_neighbor is not None:
@@ -217,7 +240,7 @@ def generate_base_sheets(
                     iy0 = y1 + h1
                     iy1 = y_b - 1
                     if ix0 <= ix1 and iy0 <= iy1:
-                        draw.rectangle([ix0, iy0, ix1, iy1], fill=(0, 0, 0))
+                        draw.rectangle([ix0, iy0, ix1, iy1], fill=gutter_fill)
                 elif diag_neighbor is not None and (right_neighbor is not None or bottom_neighbor is not None):
                     x_d, y_d, w_d, _ = diag_neighbor
                     ix0 = min(x1 + w1, x_d + w_d)
@@ -225,17 +248,8 @@ def generate_base_sheets(
                     iy0 = y1 + h1
                     iy1 = y_d - 1
                     if ix0 <= ix1 and iy0 <= iy1:
-                        draw.rectangle([ix0, iy0, ix1, iy1], fill=(0, 0, 0))
+                        draw.rectangle([ix0, iy0, ix1, iy1], fill=gutter_fill)
 
-        # Black bleed border: a rectangle bleed_px larger than each card, drawn under all
-        # cards first, so it only shows where a card edge faces the white sheet.
-        if bleed_px > 0:
-            draw = ImageDraw.Draw(canvas)
-            for img_to_paste, x, y in placed:
-                draw.rectangle(
-                    [x - bleed_px, y - bleed_px, x + img_to_paste.width + bleed_px - 1, y + img_to_paste.height + bleed_px - 1],
-                    fill=(0, 0, 0),
-                )
         for img_to_paste, x, y in placed:
             canvas.paste(img_to_paste, (x, y))
         sheets.append(canvas)
@@ -364,6 +378,10 @@ def generate_sheets(
     back_offset_mm: Optional[Tuple[float, float]] = None,
     bleed_mm: float = 0.0,
     paper_size_mm: Optional[Tuple[float, float]] = None,
+    gap_visible: bool = True,
+    gap_color: str = "#000000",
+    bleed_visible: bool = True,
+    bleed_color: str = "#000000",
 ) -> List[Image.Image]:
     sheets = generate_base_sheets(
         images,
@@ -378,6 +396,10 @@ def generate_sheets(
         back_offset_mm=back_offset_mm,
         bleed_mm=bleed_mm,
         paper_size_mm=paper_size_mm,
+        gap_visible=gap_visible,
+        gap_color=gap_color,
+        bleed_visible=bleed_visible,
+        bleed_color=bleed_color,
     )
     for canvas in sheets:
         draw_cut_lines_on_canvas(

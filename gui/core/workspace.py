@@ -250,10 +250,17 @@ DEFAULT_DECK_GEN_CONFIG = {
     "card_scales": {},
     "custom_backs": {},
     "generic_back": "",
+    "force_generic_back": False,
     "dfc_backs": False,
     # Duplex registration fix per paper key ("a4", "a3-landscape"…): {"x": mm, "y": mm}.
     "back_offsets": {},
-    "bleed_mm": 0.0,  # black border around the card block, only where it faces the white sheet
+    "bleed_mm": 0.0,  # border around the card block, only where it faces the white sheet
+    "bleed_visible": True,
+    "bleed_color": "#000000",
+    "gap_visible": True,
+    "gap_color": "#000000",
+    "excluded_cards": [],
+    "extra_cards": [],
 }
 
 
@@ -362,6 +369,16 @@ def normalize_loaded_state(raw: Dict[str, Any], fallback_root: Optional[str] = N
                 for k, v in base["deck_generator"]["custom_backs"].items()
                 if v
             }
+        raw_excluded = base["deck_generator"].get("excluded_cards")
+        base["deck_generator"]["excluded_cards"] = (
+            [str(x).strip() for x in raw_excluded if str(x or "").strip()]
+            if isinstance(raw_excluded, list) else []
+        )
+        raw_extra = base["deck_generator"].get("extra_cards")
+        base["deck_generator"]["extra_cards"] = (
+            [to_project_rel_path(abs_root, str(x).strip()) for x in raw_extra if str(x or "").strip()]
+            if isinstance(raw_extra, list) else []
+        )
         scales = base["deck_generator"].get("card_scales")
         if isinstance(scales, dict) and scales:
             from services.deck_service import migrate_index_card_scales

@@ -232,7 +232,19 @@ class ArtIndex:
             return None
         param = "exact" if exact else "fuzzy"
         url = f"https://api.scryfall.com/cards/named?{param}={urllib.parse.quote(q)}"
-        return await self._scryfall_get_json(url)
+        data = await self._scryfall_get_json(url)
+        if data:
+            return data
+        # Fallback to /cards/search with include_extras=true so tokens, emblems & extras resolve
+        for sq in (f'!"{q}"', q):
+            s_url = (
+                "https://api.scryfall.com/cards/search"
+                f"?q={urllib.parse.quote(sq)}&include_extras=true&include_variations=true&order=released&dir=desc"
+            )
+            s_data = await self._scryfall_get_json(s_url)
+            if s_data and isinstance(s_data.get("data"), list) and s_data["data"]:
+                return s_data["data"][0]
+        return None
 
     async def fetch_scryfall_prints(self, card_name: str, limit: int = 36) -> List[dict]:
         q = (card_name or "").strip()
@@ -240,13 +252,14 @@ class ArtIndex:
             return []
         url = (
             "https://api.scryfall.com/cards/search"
-            f"?q={urllib.parse.quote(chr(33) + chr(34) + q + chr(34) + chr(32) + 'unique:prints')}&order=released&dir=desc"
+            f"?q={urllib.parse.quote(chr(33) + chr(34) + q + chr(34) + chr(32) + 'unique:prints')}"
+            "&include_extras=true&include_variations=true&order=released&dir=desc"
         )
         data = await self._scryfall_get_json(url)
         if not data or "data" not in data:
             url2 = (
                 "https://api.scryfall.com/cards/search"
-                f"?q={urllib.parse.quote(q)}&unique=prints&order=released&dir=desc"
+                f"?q={urllib.parse.quote(q)}&unique=prints&include_extras=true&include_variations=true&order=released&dir=desc"
             )
             data = await self._scryfall_get_json(url2)
         if not data or "data" not in data:

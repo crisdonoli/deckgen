@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -569,6 +570,13 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
     if not any([query, set_code, collector_number, rarity, card_type]):
         return JSONResponse(status_code=400, content={"error": "empty_query"})
 
+    # Support pasting a direct Scryfall card URL into the search box (including tokens/emblems/extras)
+    sf_url_match = re.search(r"scryfall\.com/card/([a-z0-9]+)/([^/?#]+)", query, re.IGNORECASE)
+    if sf_url_match:
+        set_code = sf_url_match.group(1).lower()
+        collector_number = sf_url_match.group(2)
+        query = ""
+
     page = int(payload.get("page") or 1)
     page_size = int(payload.get("page_size") or 40)
     explicit_unique = payload.get("unique")
@@ -624,6 +632,7 @@ async def api_cb_search(payload: Dict[str, Any] = Body(...)):
         "unique": unique,
         "order": "name",
         "include_extras": "true",
+        "include_variations": "true",
     }
     loop = asyncio.get_running_loop()
     try:

@@ -38,8 +38,8 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=75';
-import { QuickEditor } from './modules/quick_editor.js?v=14';
+} from './modules/layer_manager.js?v=76';
+import { QuickEditor } from './modules/quick_editor.js?v=15';
 
 initThemeAndNavbar('card-builder');
 
@@ -275,6 +275,11 @@ function cardBackSource(card) {
 
 function boardThumbSrc(card) {
   if (boardFaceMode === 'back') return toSameOriginUrl(cardBackSource(card).url);
+  if (isTransformCard(card)) {
+    const face0 = card?.faces_ui?.['0'];
+    const f0Url = face0?.custom_art_data || face0?.art_crop_url || '';
+    if (f0Url) return toSameOriginUrl(f0Url);
+  }
   return toSameOriginUrl(card.custom_art_data || card.art_crop_url || '');
 }
 
@@ -2514,6 +2519,10 @@ function renderLists() {
 
   const readyCards = cards.filter((c) => readySet.has(c.id));
   readyCountEl.textContent = String(readyCards.length);
+  const selAllBtn = document.getElementById('cb-ready-select-all-btn');
+  const clrAllBtn = document.getElementById('cb-ready-clear-all-btn');
+  if (selAllBtn) selAllBtn.disabled = cards.length === 0 || readyCards.length === cards.length;
+  if (clrAllBtn) clrAllBtn.disabled = readyCards.length === 0;
   updateTxtCheckBadge();
   readyList.innerHTML = '';
   if (readyCards.length === 0) {
@@ -4813,7 +4822,11 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
       showToast(checkData.detail || 'Error checking export collisions');
       return { cancelled: true };
     }
+    const skippedStemById = new Map();
     if (checkData.status === 'collision') {
+      (checkData.collisions || []).forEach((col) => {
+        if (col?.project_id && col?.stem) skippedStemById.set(col.project_id, col.stem);
+      });
       setGlobalLoading(false);
       const resolution = await promptCardBuilderExportCollision(checkData.collisions || []);
       if (!resolution) return { cancelled: true };
@@ -4821,6 +4834,13 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
       customNames = resolution.custom_names || {};
       (resolution.skip_ids || []).forEach((id) => skippedSet.add(id));
     }
+
+    const ext = format === 'png' ? '.png' : '.pdf';
+    const skippedFilenames = [];
+    skippedSet.forEach((pid) => {
+      const stem = skippedStemById.get(pid);
+      if (stem) skippedFilenames.push(`${stem}${ext}`);
+    });
 
     const cardsToExport = cards.filter((c) => {
       const pid = c.project_id || c.id || state.project?.project_id;
@@ -4837,6 +4857,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         skippedCount: skippedSet.size,
         skippedIds: [...skippedSet],
         skipExisting: collisionMode === 'skip',
+        selectedFilenames: skippedFilenames,
       };
     }
 
@@ -4932,11 +4953,16 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
     const backsNote = data.back_count ? ` + ${data.back_count} back face(s) to ${data.backs_dir}` : '';
     const skipNote = totalSkipped ? ` (skipped ${totalSkipped} existing)` : '';
     showToast(`Exported ${data.exported_count ?? projectIds.length} card(s) to ${data.dest_dir}${backsNote}${skipNote}`);
+    const exportedFilenames = (data.files || [])
+      .map((fp) => String(fp || '').split(/[/\\]/).pop())
+      .filter(Boolean);
+    const selectedFilenames = [...new Set([...skippedFilenames, ...exportedFilenames])];
     return {
       exportedCount: data.exported_count ?? projectIds.length,
       skippedCount: totalSkipped,
       skippedIds: [...skippedSet],
       skipExisting: collisionMode === 'skip',
+      selectedFilenames,
     };
   } finally {
     setGlobalLoading(false);
@@ -4999,8 +5025,14 @@ function bindChangeArtModal() {
     card.custom_art_data = url.startsWith('data:') ? url : '';
     if (!url.startsWith('data:')) card.art_crop_url = url;
     if (artist) card.artist = artist;
+    const activeFace = currentProjectFace();
+    if (activeFace) {
+      activeFace.art_layer = { ...(activeFace.art_layer || {}), url };
+    }
+    captureActiveFaceEdits();
     modal.classList.remove('open');
     renderCardCanvas(card);
+    renderLists();
     persistState(true);
     showToast('Artwork applied');
   }
@@ -5599,10 +5631,17 @@ async function applyProjectArt(url) {
   if (card) {
     if (url.startsWith('data:')) card.custom_art_data = url;
     else { card.custom_art_data = ''; card.art_crop_url = url; }
+    captureActiveFaceEdits();
   }
   state.dirty = true;
-  const canvasEl = document.getElementById('cb-project-canvas');
-  if (canvasEl) await renderProjectFace(face, canvasEl, { card, set_symbol: state.project?.set_symbol, resolveArtUrl: toSameOriginUrl });
+  if (card) {
+    await renderCardCanvas(card);
+    renderLists();
+    persistState(true);
+  } else {
+    const canvasEl = document.getElementById('cb-project-canvas');
+    if (canvasEl) await renderProjectFace(face, canvasEl, { card, set_symbol: state.project?.set_symbol, resolveArtUrl: toSameOriginUrl });
+  }
 }
 
 async function upscaleArtFile(source, factor, name = 'art.png') {
@@ -6633,15 +6672,34 @@ function bindProjectPanels() {
     if (e.target === txtCheckModal) txtCheckModal.classList.remove('open');
   });
 
-  document.getElementById('cb-export-ready-btn').addEventListener('click', async () => {
+  document.getElementById('cb-ready-select-all-btn')?.addEventListener('click', () => {
+    const cb = ensureCardBuilderState();
+    const allIds = getCards().map((c) => c.id).filter(Boolean);
+    if (!allIds.length) return;
+    cb.ready_ids = [...new Set(allIds)];
+    renderLists();
+    persistState(true);
+    showToast(`${cb.ready_ids.length} carta(s) agregada(s) a Ready to Export.`);
+  });
+
+  document.getElementById('cb-ready-clear-all-btn')?.addEventListener('click', () => {
+    const cb = ensureCardBuilderState();
+    if (!cb.ready_ids?.length) return;
+    cb.ready_ids = [];
+    renderLists();
+    persistState(true);
+    showToast('Lista Ready to Export vaciada.');
+  });
+
+  async function runReadyExportAndBacks(format, dpi) {
     const readySet = getReadyIds();
     const readyCards = getCards().filter((c) => readySet.has(c.id));
-    if (!readyCards.length) return showToast('No hay cartas en Ready to Export.');
-    const face = 'fronts';
-    const format = document.getElementById('cb-export-format').value;
-    const dpi = parseInt(document.getElementById('cb-export-dpi').value, 10);
-    const batchRes = await exportCardsBatch(readyCards, face, format, dpi);
-    if (batchRes?.cancelled) return;
+    if (!readyCards.length) {
+      showToast('No hay cartas en Ready to Export.');
+      return null;
+    }
+    const batchRes = await exportCardsBatch(readyCards, 'fronts', format, dpi);
+    if (batchRes?.cancelled) return null;
     if (format === 'pdf') {
       try {
         const skippedIds = new Set(batchRes?.skippedIds || []);
@@ -6655,6 +6713,52 @@ function bindProjectPanels() {
       } catch (err) {
         showToast(`Backs no exportados: ${err.message || err}`);
       }
+    }
+    return { readyCards, batchRes };
+  }
+
+  document.getElementById('cb-export-ready-btn').addEventListener('click', async () => {
+    const format = document.getElementById('cb-export-format').value;
+    const dpi = parseInt(document.getElementById('cb-export-dpi').value, 10);
+    await runReadyExportAndBacks(format, dpi);
+  });
+
+  document.getElementById('cb-send-to-deckgen-btn')?.addEventListener('click', async () => {
+    const rootDir = getActiveRootDir();
+    if (!rootDir) return showToast('Primero crea o carga un proyecto en Home.');
+    const dpi = parseInt(document.getElementById('cb-export-dpi').value, 10) || 1200;
+    const res = await runReadyExportAndBacks('pdf', dpi);
+    if (!res) return;
+
+    const selectedSet = new Set((res.batchRes?.selectedFilenames || []).map((f) => String(f).toLowerCase()));
+    setGlobalLoading(true, 'Configurando sheet en Deck Generator...');
+    try {
+      const scResp = await fetch('/api/deck/sheet-cards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          root_dir: rootDir,
+          source_folder: 'cards/fronts',
+          excluded_cards: [],
+          extra_cards: [],
+        }),
+      });
+      const scData = scResp.ok ? await scResp.json() : { folder_cards: [] };
+      const allFolderFiles = (scData.folder_cards || []).map((c) => c.key).filter(Boolean);
+      const excluded = selectedSet.size
+        ? allFolderFiles.filter((fname) => !selectedSet.has(String(fname).toLowerCase()))
+        : [];
+
+      workspaceState.deck_generator = workspaceState.deck_generator || {};
+      workspaceState.deck_generator.source_folder = 'cards/fronts';
+      workspaceState.deck_generator.excluded_cards = excluded;
+      workspaceState.deck_generator.extra_cards = [];
+      await persistState(false);
+      window.location.href = '/deck-generator';
+    } catch (err) {
+      showToast(`Error enviando a Deck Generator: ${err.message || err}`);
+    } finally {
+      setGlobalLoading(false);
     }
   });
 })();

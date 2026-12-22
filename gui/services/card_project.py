@@ -403,6 +403,36 @@ def resolve_card(card=None, url=None, name=None, set_code=None, scryfall_id=None
             break
         response = _fetch_scryfall_json(fb_url)
 
+    # Final fallback for tokens, emblems, art series, and other Scryfall extras that /cards/named omits
+    if response.status_code == 404 and name and not basic_name:
+        safe_name = name.replace('"', "").strip()
+        search_queries = []
+        if set_code:
+            search_queries.append(f'!"{safe_name}" set:{set_code}')
+        search_queries.append(f'!"{safe_name}"')
+        if set_code:
+            search_queries.append(f"{safe_name} set:{set_code}")
+        search_queries.append(safe_name)
+        for sq in search_queries:
+            s_url = "https://api.scryfall.com/cards/search?" + urllib.parse.urlencode({
+                "q": sq,
+                "include_extras": "true",
+                "include_variations": "true",
+                "order": "released",
+                "dir": "desc",
+            })
+            s_resp = _fetch_scryfall_json(s_url)
+            if s_resp.status_code == 200:
+                s_body = s_resp.json()
+                s_data = s_body.get("data") if isinstance(s_body, dict) else None
+                if isinstance(s_data, list) and s_data:
+                    payload = s_data[0]
+                    _write_card_json_cache(payload, requested_name=req_name_for_cache, requested_set=req_set_for_cache)
+                    return payload
+            elif s_resp.status_code == 429:
+                response = s_resp
+                break
+
     if response.status_code == 429:
         retry_after = response.headers.get("Retry-After") or "60"
         raise ScryfallError(429, "Rate limit de Scryfall excedido (Retry-After: %ss)." % retry_after)

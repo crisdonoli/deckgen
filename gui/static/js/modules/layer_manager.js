@@ -899,9 +899,13 @@ export function syncCardWithProjectFace(card, face, project = null) {
       adventure: card.adventure || null,
     }));
   }
-  if (face.art_layer?.url) {
-    card.art_crop_url = face.art_layer.url;
-  }
+  // Reset face-scoped art and overlay flags so switching faces on a DFC/Transform card
+  // never leaks face 0's custom art or full-card overlay onto face 1.
+  card.custom_art_data = '';
+  card.art_source_url = '';
+  card.art_crop_url = face.art_layer?.url || '';
+  card.art_over_top = false;
+  card.hide_card_text = false;
 }
 
 export function resetCardToOriginalFace(card, face) {

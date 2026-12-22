@@ -10,7 +10,13 @@ Hybrid local web application (**Python FastAPI** backend + **HTML/CSS/Vanilla ES
 | :---: | :---: |
 | ![Card Builder](gui/static/images/cardbuilder.png) | ![Deck Generator](gui/static/images/deckgenerator.png) |
 
-## Quick Start
+## Download (Windows Installer)
+
+If you are on **Windows** and don't want to set up Python manually, you can download the standalone `.exe` installer directly:
+
+- **[Download DeckGen Studio Installer (.exe) — Google Drive](https://drive.google.com/file/d/1Y6oPKFVr1lzEhhqakjbsAco6wffyV5Bx/view?usp=drive_link)**
+
+## Quick Start (Run from Source)
 
 DeckGen Studio needs **Python 3.10 or newer** (it is developed on **Python 3.14.9**). The Python that ships with macOS (3.9) is too old and fails at startup with `TypeError: unsupported operand type(s) for |`.
 

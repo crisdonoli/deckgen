@@ -3,154 +3,284 @@
 <head>
   <meta charset="utf-8">
   <title>Deck Generator - DeckGen Studio</title>
-  <link rel="stylesheet" href="/static/css/main.css?v=99">
-  <script type="module" src="/static/js/deck_generator.js?v=36"></script>
+  <link rel="stylesheet" href="/static/css/main.css?v=103">
+  <script type="module" src="/static/js/deck_generator.js?v=43"></script>
 </head>
 <body>
   $navbar
 
   <main class="dg-ribbon-shell">
-    <!-- Office Ribbon Top Toolbar -->
-    <section class="ribbon-bar">
-      <div class="ribbon-group">
-        <div class="ribbon-controls">
-          <button type="button" id="dg-pick-source-btn" class="btn"><i data-ico="folder"></i> Fronts Folder</button>
-          <span id="dg-source-label" style="font-size:11px; color:var(--text-muted); max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">cards/fronts</span>
-          <label class="row" style="font-size:12px; cursor:pointer;" title="Double-faced cards: print the second face on the back of the first instead of as its own front card">
-            <input type="checkbox" id="dg-dfc-backs">
-            <span>DFC back faces as backs</span>
-          </label>
-        </div>
-        <div class="ribbon-group-title">Fronts &amp; Backs</div>
+    <!-- Collapsible Left Accordion Sidebar -->
+    <aside id="dg-sidebar" class="dg-sidebar">
+      <!-- Collapsed Rail -->
+      <div class="dg-collapsed-rail">
+        <button type="button" id="dg-sidebar-expand-btn" class="cb-rail-btn" title="Expand Settings Panel">»</button>
+        <div class="cb-rail-sep"></div>
+        <button type="button" class="cb-rail-btn" data-dg-rail="dg-acc-source" title="Cards &amp; Source">📁</button>
+        <button type="button" class="cb-rail-btn" data-dg-rail="dg-acc-paper" title="Paper &amp; Layout">📄</button>
+        <button type="button" class="cb-rail-btn" data-dg-rail="dg-acc-bleed-gap" title="Bleed &amp; Gap">⬛</button>
+        <button type="button" class="cb-rail-btn" data-dg-rail="dg-acc-cuts" title="Cut Marks">✂</button>
+        <button type="button" class="cb-rail-btn" data-dg-rail="dg-acc-duplex" title="Back Calibration">🧪</button>
+        <button type="button" class="cb-rail-btn" data-dg-rail="dg-acc-scale" title="Individual Card Scale">🔍</button>
       </div>
 
-      <div class="ribbon-group">
-        <div class="ribbon-controls">
-          <select id="dg-paper" class="select" style="width:132px;" title="Paper preset or custom sheet size">
-            <option value="a4" selected>A4 (210×297)</option>
-            <option value="a3">A3 (297×420)</option>
-            <option value="a4-3">A4-3 (297×420)</option>
-            <option value="custom">Custom...</option>
-          </select>
-          <label class="row" style="font-size:12px;" title="Editable sheet dimensions in mm (base portrait Width × Height; Landscape swaps them automatically)">
-            <span>W×H (mm):</span>
-            <input type="number" id="dg-paper-w" class="input" value="210" min="64" max="2500" step="0.1" style="width:62px;" title="Sheet width (mm)">
-            <span>×</span>
-            <input type="number" id="dg-paper-h" class="input" value="297" min="89" max="2500" step="0.1" style="width:62px;" title="Sheet height (mm)">
-          </label>
-          <button type="button" id="dg-paper-reset-btn" class="btn btn-sm" style="display:none;" title="Restore preset default dimensions">↺</button>
-          <button type="button" id="dg-paper-save-custom-btn" class="btn btn-sm" title="Create or save a custom paper size">+ Custom</button>
-          <button type="button" id="dg-paper-del-custom-btn" class="btn btn-sm" style="display:none; color:var(--danger);" title="Delete selected custom paper size">🗑</button>
-          <label class="row" style="font-size:12px; cursor:pointer;">
-            <input type="checkbox" id="dg-landscape">
-            <span>Landscape</span>
-          </label>
-          <label class="row" style="font-size:12px;" title="Spacing between cards in mm. The separation gap is filled in black so there is no white space between cards.">
-            <span>Gap (mm):</span>
-            <input type="number" id="dg-spacing" class="input" value="0" min="0" max="5" step="0.5" style="width:56px;">
-          </label>
-          <label class="row" style="font-size:12px;" title="Black border around the cards, only on the edges that face the white sheet. Works as bleed so a slightly off cut does not show white.">
-            <span>Bleed (mm):</span>
-            <input type="number" id="dg-bleed" class="input" value="0" min="0" max="5" step="0.5" style="width:56px;">
-          </label>
-          <label class="row" style="font-size:12px;" title="Shifts the back sheets to fix the printer's duplex misalignment. Saved separately for each paper size and orientation. Positive X moves the backs right and positive Y moves them down, as the back page looks in the preview/PDF.">
-            <span>Back offset X/Y (mm):</span>
-            <input type="number" id="dg-back-offset-x" class="input" value="0" min="-10" max="10" step="0.1" style="width:56px;">
-            <input type="number" id="dg-back-offset-y" class="input" value="0" min="-10" max="10" step="0.1" style="width:56px;">
-          </label>
-          <button type="button" id="dg-calibrate-btn" class="btn btn-sm" title="Descarga una hoja de calibración (front + back) para medir el offset real de la impresora">🧪 Calibration Page</button>
+      <!-- Expanded Header -->
+      <div class="dg-sidebar-header">
+        <span class="dg-sidebar-title">Sheet Settings</span>
+        <div class="row" style="gap:4px;">
+          <button type="button" id="dg-toggle-all-acc-btn" class="btn btn-sm" title="Collapse or expand all sections" style="font-size:11px; padding:2px 6px;">⊟</button>
+          <button type="button" id="dg-sidebar-collapse-btn" class="btn btn-sm" title="Collapse sidebar" style="font-size:12px; padding:2px 7px;">«</button>
         </div>
-        <div class="ribbon-group-title">Paper</div>
       </div>
 
-      <div class="ribbon-group">
-        <div class="ribbon-controls">
-          <select id="dg-cut" class="select" style="width:92px;">
-            <option value="corners" selected>Corners</option>
-            <option value="full">Full</option>
-            <option value="none">None</option>
-          </select>
-          <select id="dg-cut-faces" class="select" style="width:108px;" title="Choose whether cut marks appear on both faces, only on Fronts, or only on Backs">
-            <option value="both" selected>Front &amp; Back</option>
-            <option value="fronts">Only Front</option>
-            <option value="backs">Only Back</option>
-          </select>
-          <input type="color" id="dg-cut-color" value="#ff0000" title="Cut mark color" style="width:30px; height:26px; border:1px solid var(--border); border-radius:4px; padding:0; cursor:pointer;">
-          <input type="number" id="dg-thickness" class="input" value="0.5" min="0.1" step="0.1" style="width:54px;" title="Thickness (pt)">
-          <input type="number" id="dg-mark-len" class="input" value="3.0" min="1" step="0.5" style="width:54px;" title="Mark length (mm)">
-        </div>
-        <div class="ribbon-group-title">Cut Marks</div>
+      <!-- Accordion Sections -->
+      <div class="dg-sidebar-body">
+        <!-- 1. Cards & Source -->
+        <details id="dg-acc-source" class="dg-accordion" open>
+          <summary><span>📁 Cards &amp; Source</span></summary>
+          <div class="accordion-body">
+            <div class="row" style="gap:6px; align-items:center;">
+              <button type="button" id="dg-pick-source-btn" class="btn btn-sm" style="flex-shrink:0;"><i data-ico="folder"></i> Folder</button>
+              <span id="dg-source-label" style="font-size:11.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;" title="Active fronts source folder">cards/fronts</span>
+            </div>
+            <div class="dg-form-grid-2">
+              <button type="button" id="dg-add-cards-btn" class="btn btn-sm" title="Add extra card files (PDF/PNG/JPG/WEBP) from anywhere on your PC">+ Add Cards</button>
+              <button type="button" id="dg-manage-cards-btn" class="btn btn-sm" title="Remove, restore, or add cards on the sheet">📋 Sheet <span id="dg-sheet-cards-badge" style="font-size:10.5px; opacity:0.85;"></span></button>
+            </div>
+            <input type="file" id="dg-add-cards-input" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple hidden>
+            <label class="row" style="font-size:12px; cursor:pointer; gap:6px;" title="Double-faced cards: print the second face on the back of the first instead of as its own front card">
+              <input type="checkbox" id="dg-dfc-backs">
+              <span>DFC back faces as backs</span>
+            </label>
+            <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:5px;">
+              <div class="row-between" style="gap:6px;">
+                <span class="dg-field-label" style="margin:0;">Default Back (All Cards)</span>
+                <span id="dg-default-back-label" style="font-size:11px; color:var(--text-muted); max-width:125px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="Current default back applied to cards">default-back.png</span>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button type="button" id="dg-default-back-btn" class="btn btn-sm" style="flex:1;" title="Choose or upload a back image/PDF to apply to ALL cards">🃏 Change Default Back</button>
+                <button type="button" id="dg-default-back-reset-btn" class="btn btn-sm" title="Reset all non-DFC cards to default-back.png" style="padding:4px 7px;">↺</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 2. Paper & Layout -->
+        <details id="dg-acc-paper" class="dg-accordion" open>
+          <summary><span>📄 Paper &amp; Layout</span></summary>
+          <div class="accordion-body">
+            <div>
+              <span class="dg-field-label">Paper Size Preset</span>
+              <div class="row" style="gap:4px;">
+                <select id="dg-paper" class="select" style="flex:1; min-width:0;" title="Paper preset or custom sheet size">
+                  <option value="a4" selected>A4 (210×297)</option>
+                  <option value="a3">A3 (297×420)</option>
+                  <option value="a4-3">A4-3 (297×420)</option>
+                  <option value="custom">Custom...</option>
+                </select>
+                <button type="button" id="dg-paper-reset-btn" class="btn btn-sm" style="display:none; padding:4px 6px;" title="Restore preset default dimensions">↺</button>
+                <button type="button" id="dg-paper-save-custom-btn" class="btn btn-sm" style="padding:4px 7px;" title="Create or save a custom paper size">+</button>
+                <button type="button" id="dg-paper-del-custom-btn" class="btn btn-sm" style="display:none; color:var(--danger); padding:4px 6px;" title="Delete selected custom paper size">🗑</button>
+              </div>
+            </div>
+            <div class="dg-form-grid-2">
+              <label>
+                <span class="dg-field-label">Width (mm)</span>
+                <input type="number" id="dg-paper-w" class="input" value="210" min="64" max="2500" step="0.1" style="width:100%;" title="Sheet width (mm)">
+              </label>
+              <label>
+                <span class="dg-field-label">Height (mm)</span>
+                <input type="number" id="dg-paper-h" class="input" value="297" min="89" max="2500" step="0.1" style="width:100%;" title="Sheet height (mm)">
+              </label>
+            </div>
+            <label class="row" style="font-size:12px; cursor:pointer; gap:6px;">
+              <input type="checkbox" id="dg-landscape">
+              <span>Landscape orientation</span>
+            </label>
+          </div>
+        </details>
+
+        <!-- 3. Bleed & Gap -->
+        <details id="dg-acc-bleed-gap" class="dg-accordion">
+          <summary><span>⬛ Bleed &amp; Gap</span></summary>
+          <div class="accordion-body">
+            <!-- Gap controls -->
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div class="row-between" style="gap:6px;">
+                <label class="row" style="font-size:12px; font-weight:600; cursor:pointer; gap:6px;" title="Show or hide the colored fill in the separation gap between cards">
+                  <input type="checkbox" id="dg-gap-visible" checked>
+                  <span>Gap Fill Visible</span>
+                </label>
+                <input type="color" id="dg-gap-color" value="#000000" title="Gap fill color" style="width:30px; height:24px; border:1px solid var(--border); border-radius:4px; padding:0; cursor:pointer;">
+              </div>
+              <label title="Spacing between cards in mm.">
+                <span class="dg-field-label">Gap Width (mm)</span>
+                <input type="number" id="dg-spacing" class="input" value="0" min="0" max="5" step="0.5" style="width:100%;">
+              </label>
+            </div>
+            <!-- Bleed controls -->
+            <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:6px;">
+              <div class="row-between" style="gap:6px;">
+                <label class="row" style="font-size:12px; font-weight:600; cursor:pointer; gap:6px;" title="Show or hide the outer bleed border around the card block">
+                  <input type="checkbox" id="dg-bleed-visible" checked>
+                  <span>Bleed Visible</span>
+                </label>
+                <input type="color" id="dg-bleed-color" value="#000000" title="Bleed border color" style="width:30px; height:24px; border:1px solid var(--border); border-radius:4px; padding:0; cursor:pointer;">
+              </div>
+              <label title="Outer border around the cards where they face the white sheet, so a slightly off cut does not show white.">
+                <span class="dg-field-label">Bleed Width (mm)</span>
+                <input type="number" id="dg-bleed" class="input" value="0" min="0" max="5" step="0.5" style="width:100%;">
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <!-- 3. Cut Marks -->
+        <details id="dg-acc-cuts" class="dg-accordion">
+          <summary><span>✂ Cut Marks</span></summary>
+          <div class="accordion-body">
+            <div class="dg-form-grid-2">
+              <label>
+                <span class="dg-field-label">Style</span>
+                <select id="dg-cut" class="select" style="width:100%;">
+                  <option value="corners" selected>Corners</option>
+                  <option value="full">Full</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+              <label title="Choose whether cut marks appear on both faces, only on Fronts, or only on Backs">
+                <span class="dg-field-label">Faces</span>
+                <select id="dg-cut-faces" class="select" style="width:100%;">
+                  <option value="both" selected>Front &amp; Back</option>
+                  <option value="fronts">Only Front</option>
+                  <option value="backs">Only Back</option>
+                </select>
+              </label>
+            </div>
+            <div class="row" style="gap:8px; align-items:flex-end;">
+              <label style="flex:0 0 auto;">
+                <span class="dg-field-label">Color</span>
+                <input type="color" id="dg-cut-color" value="#ff0000" title="Cut mark color" style="width:36px; height:28px; border:1px solid var(--border); border-radius:4px; padding:0; cursor:pointer; display:block;">
+              </label>
+              <label style="flex:1;">
+                <span class="dg-field-label">Thickness (pt)</span>
+                <input type="number" id="dg-thickness" class="input" value="0.5" min="0.1" step="0.1" style="width:100%;" title="Thickness (pt)">
+              </label>
+              <label style="flex:1;">
+                <span class="dg-field-label">Length (mm)</span>
+                <input type="number" id="dg-mark-len" class="input" value="3.0" min="1" step="0.5" style="width:100%;" title="Mark length (mm)">
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <!-- 4. Back Calibration -->
+        <details id="dg-acc-duplex" class="dg-accordion">
+          <summary><span>🧪 Back Calibration</span></summary>
+          <div class="accordion-body">
+            <label class="row" style="font-size:12px; cursor:pointer; gap:6px;">
+              <input type="checkbox" id="dg-duplex-flip" checked>
+              <span>Duplex Mirror (flip back columns)</span>
+            </label>
+            <div class="dg-form-grid-2" title="Shifts the back sheets to fix the printer's duplex misalignment. Saved separately for each paper size and orientation.">
+              <label>
+                <span class="dg-field-label">Back Offset X (mm)</span>
+                <input type="number" id="dg-back-offset-x" class="input" value="0" min="-10" max="10" step="0.1" style="width:100%;">
+              </label>
+              <label>
+                <span class="dg-field-label">Back Offset Y (mm)</span>
+                <input type="number" id="dg-back-offset-y" class="input" value="0" min="-10" max="10" step="0.1" style="width:100%;">
+              </label>
+            </div>
+            <button type="button" id="dg-calibrate-btn" class="btn btn-sm" style="width:100%;" title="Descarga una hoja de calibración (front + back) para medir el offset real de la impresora">🧪 Download Calibration Page</button>
+          </div>
+        </details>
+
+        <!-- 5. Individual Card Scale -->
+        <details id="dg-acc-scale" class="dg-accordion">
+          <summary><span>🔍 Individual Card Scale</span></summary>
+          <div class="accordion-body">
+            <div class="row-between" style="gap:6px;">
+              <span id="dg-selected-slot-label" style="font-size:11.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Click a card in preview</span>
+              <span id="dg-slot-scale-val" style="font-size:11.5px; font-weight:600; flex-shrink:0;">1.00×</span>
+            </div>
+            <input type="range" id="dg-slot-scale" min="0.75" max="1.25" step="0.01" value="1.0" style="width:100%;" disabled>
+            <button type="button" id="dg-slot-scale-reset" class="btn btn-sm" style="width:100%;" disabled>Reset Card Scale</button>
+          </div>
+        </details>
       </div>
 
-      <div class="ribbon-group">
-        <div class="ribbon-controls">
+      <!-- Sticky Export Footer -->
+      <div class="dg-sidebar-footer">
+        <button type="button" id="dg-export-sheet-btn" class="btn btn-primary" style="width:100%; justify-content:center;"><i data-ico="printer"></i> Export Sheet to PDF</button>
+      </div>
+    </aside>
+
+    <!-- Main Right Stage Area -->
+    <section class="dg-stage-area">
+      <!-- Slim Top View & Shared Pagination Bar -->
+      <div class="dg-stage-topbar">
+        <div class="row" style="gap:8px; align-items:center;">
+          <span style="font-size:12px; font-weight:600; color:var(--text-muted);">View:</span>
           <select id="dg-view-mode" class="select" style="width:155px;">
             <option value="both">Both (Front &amp; Back)</option>
             <option value="fronts" selected>Only Fronts</option>
             <option value="backs">Only Backs</option>
           </select>
-          <button type="button" id="dg-show-backs-btn" class="btn" title="Show/hide the back sheets grid">👁 Backs</button>
-          <label class="row" style="font-size:12px; cursor:pointer;">
-            <input type="checkbox" id="dg-duplex-flip" checked>
-            <span>Duplex Mirror</span>
+          <button type="button" id="dg-show-backs-btn" class="btn btn-sm" title="Show/hide the back sheets grid">👁 Backs</button>
+          <label class="row" style="font-size:12px; cursor:pointer; gap:4px; margin-left:4px;" title="Show millimeter scale rulers and back offset guide on sheets">
+            <input type="checkbox" id="dg-show-rulers" checked>
+            <span>📏 Rulers (mm)</span>
           </label>
         </div>
-        <div class="ribbon-group-title">View</div>
-      </div>
-
-      <div class="ribbon-group">
-        <div class="ribbon-controls">
-          <span id="dg-selected-slot-label" style="font-size:11.5px; color:var(--text-muted);">Click a card</span>
-          <input type="range" id="dg-slot-scale" min="0.75" max="1.25" step="0.01" value="1.0" style="width:95px;" disabled>
-          <span id="dg-slot-scale-val" style="font-size:11.5px; width:36px;">1.00×</span>
-          <button type="button" id="dg-slot-scale-reset" class="btn btn-sm" disabled>Reset</button>
+        <div class="row" style="gap:6px; align-items:center;" title="Shared sheet page navigation (moves Fronts and Backs together)">
+          <span style="font-size:12px; font-weight:600; color:var(--text-muted);">Sheet:</span>
+          <button type="button" id="dg-page-prev" class="btn btn-sm">◀</button>
+          <input type="range" id="dg-page-slider" min="0" max="0" value="0" style="width:140px;">
+          <span id="dg-page-label" style="font-size:12px; font-weight:600; min-width:44px; text-align:center; font-variant-numeric:tabular-nums;">1 / 1</span>
+          <button type="button" id="dg-page-next" class="btn btn-sm">▶</button>
         </div>
-        <div class="ribbon-group-title">Individual Scale</div>
       </div>
 
-      <div class="ribbon-group">
-        <div class="ribbon-controls">
-          <button type="button" id="dg-export-sheet-btn" class="btn btn-primary"><i data-ico="printer"></i> Export Sheet</button>
-        </div>
-        <div class="ribbon-group-title">Export</div>
-      </div>
-    </section>
-
-    <!-- Dual Preview Area -->
-    <section id="dg-dual-preview" class="dg-dual-preview">
-      <!-- Fronts Pane -->
-      <div id="dg-pane-fronts" class="dg-pane">
-        <div class="row-between">
-          <strong>Fronts</strong>
-          <div class="row" style="gap:6px;">
-            <button type="button" id="dg-front-prev" class="btn btn-sm">◀</button>
-            <input type="range" id="dg-front-slider" min="0" max="0" value="0" style="width:110px;">
-            <span id="dg-front-page-label" style="font-size:12px;">1 / 1</span>
-            <button type="button" id="dg-front-next" class="btn btn-sm">▶</button>
+      <!-- Dual Preview Area -->
+      <section id="dg-dual-preview" class="dg-dual-preview">
+        <!-- Fronts Pane -->
+        <div id="dg-pane-fronts" class="dg-pane">
+          <div class="row-between">
+            <strong>Fronts</strong>
+            <span id="dg-front-dims-pill" class="dg-offset-pill">210 × 297 mm</span>
+          </div>
+          <div class="dg-ruler-wrap">
+            <div class="dg-ruler-corner">mm</div>
+            <canvas id="dg-front-ruler-x" class="dg-ruler-x"></canvas>
+            <canvas id="dg-front-ruler-y" class="dg-ruler-y"></canvas>
+            <div class="dg-sheet-stage" id="dg-front-stage">
+              <img id="dg-front-img" alt="Fronts Preview">
+              <canvas id="dg-front-guides" class="dg-sheet-guides-canvas"></canvas>
+              <div id="dg-front-hitboxes"></div>
+            </div>
           </div>
         </div>
-        <div class="dg-sheet-stage" id="dg-front-stage">
-          <img id="dg-front-img" alt="Fronts Preview">
-          <div id="dg-front-hitboxes"></div>
-        </div>
-      </div>
 
-      <!-- Backs Pane -->
-      <div id="dg-pane-backs" class="dg-pane">
-        <div class="row-between">
-          <strong>Backs</strong>
-          <div class="row" style="gap:6px;">
-            <button type="button" id="dg-back-prev" class="btn btn-sm">◀</button>
-            <input type="range" id="dg-back-slider" min="0" max="0" value="0" style="width:110px;">
-            <span id="dg-back-page-label" style="font-size:12px;">1 / 1</span>
-            <button type="button" id="dg-back-next" class="btn btn-sm">▶</button>
+        <!-- Backs Pane -->
+        <div id="dg-pane-backs" class="dg-pane">
+          <div class="row-between">
+            <strong>Backs</strong>
+            <span id="dg-back-offset-pill" class="dg-offset-pill" title="Current duplex back registration offset">Offset: X 0.0 · Y 0.0 mm</span>
+          </div>
+          <div class="dg-ruler-wrap">
+            <div class="dg-ruler-corner">mm</div>
+            <canvas id="dg-back-ruler-x" class="dg-ruler-x"></canvas>
+            <canvas id="dg-back-ruler-y" class="dg-ruler-y"></canvas>
+            <div class="dg-sheet-stage" id="dg-back-stage">
+              <img id="dg-back-img" alt="Backs Preview">
+              <div id="dg-back-offset-ghost" class="dg-offset-ghost"></div>
+              <canvas id="dg-back-guides" class="dg-sheet-guides-canvas"></canvas>
+              <div id="dg-back-hitboxes"></div>
+            </div>
           </div>
         </div>
-        <div class="dg-sheet-stage" id="dg-back-stage">
-          <img id="dg-back-img" alt="Backs Preview">
-          <div id="dg-back-hitboxes"></div>
-        </div>
-      </div>
+      </section>
     </section>
   </main>
 
@@ -260,6 +390,31 @@
           <button type="button" id="dg-cp-cancel" class="btn">Cancel</button>
           <button type="button" id="dg-cp-save" class="btn btn-primary">Save Custom Size</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manage Sheet Cards Modal (Remove / Restore / Add Extra Cards) -->
+  <div id="dg-sheet-cards-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 760px; max-width: 94vw; max-height: 86vh; display:flex; flex-direction:column;">
+      <div class="modal-header">
+        <span>📋 Manage Sheet Cards</span>
+        <button type="button" class="modal-close" id="dg-sc-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto;">
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <input type="text" id="dg-sc-search" class="input" placeholder="Filter cards by name..." style="flex:1; min-width:160px;">
+          <button type="button" id="dg-sc-add-btn" class="btn btn-sm btn-primary">+ Add Card File(s)</button>
+          <button type="button" id="dg-sc-remove-all-btn" class="btn btn-sm" style="color:var(--danger); display:none;">× Remove All</button>
+          <button type="button" id="dg-sc-restore-all-btn" class="btn btn-sm" style="display:none;">↺ Restore All</button>
+        </div>
+        <div id="dg-sc-summary" style="font-size:12px; color:var(--text-muted);"></div>
+        <div id="dg-sc-excluded-section" style="display:none; flex-direction:column; gap:6px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:var(--surface-2);">
+          <div style="font-size:12px; font-weight:600; color:var(--text);">Excluded from Sheet (click to restore)</div>
+          <div id="dg-sc-excluded-grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(115px, 1fr)); max-height:190px; overflow-y:auto;"></div>
+        </div>
+        <div style="font-size:12px; font-weight:600;">Active on Sheet (click × to remove)</div>
+        <div id="dg-sc-active-grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(115px, 1fr)); max-height:360px; overflow-y:auto;"></div>
       </div>
     </div>
   </div>

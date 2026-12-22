@@ -8,7 +8,7 @@ import {
   renderProjectFace,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './layer_manager.js?v=75';
+} from './layer_manager.js?v=76';
 
 const FRAME_FORMAT_TO_TEMPLATE = {
   regular: 'M15Regular',
@@ -519,7 +519,7 @@ export class QuickEditor {
       },
       frame_stack: [
         { z_index: 10, asset_role: 'base_frame', id: 'base', filename: 'm15/new/a.png', url: defBg },
-        ...(tpl === 'M15Borderless' ? [] : [{ z_index: 60, asset_role: 'border', id: 'border', filename: 'm15/new/border.png', url: defBorder }]),
+        ...(tpl === 'M15Borderless' || tpl === 'M15Extended' ? [] : [{ z_index: 60, asset_role: 'border', id: 'border', filename: 'm15/new/border.png', url: defBorder }]),
       ],
       art_layer: {
         url: card.custom_art_data || card.art_crop_url || '',
@@ -734,7 +734,7 @@ export class QuickEditor {
     this._helperLM.applyLayoutPackFrames(snap);
 
     snap.hidden_layers = isPlainObject(snap.hidden_layers) ? { ...snap.hidden_layers } : {};
-    if (nextFmt === 'borderless') {
+    if (nextFmt === 'borderless' || nextFmt === 'extended') {
       snap.hidden_layers.border = true;
     } else {
       delete snap.hidden_layers.border;
