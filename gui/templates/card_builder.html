@@ -115,7 +115,7 @@
       word-break: break-word;
     }
   </style>
-  <script type="module" src="/static/js/card_builder.js?v=120"></script>
+  <script type="module" src="/static/js/card_builder.js?v=123"></script>
 </head>
 <body>
   $navbar
@@ -333,6 +333,7 @@
             <button type="button" id="cb-zoom-in-btn" class="btn btn-sm" style="padding:2px 6px;" title="Zoom in">+</button>
           </div>
           <select id="cb-stage-face-select" class="select" style="width:auto; min-width:110px;" title="Select card face"><option value="0">Face 1</option></select>
+          <button type="button" id="cb-add-face2-btn" class="btn btn-sm" style="display:none;" title="Add a customizable Back Face (Cara 2) to this card">+ Cara 2</button>
           <div class="cb-export-menu-wrap" id="cb-export-menu-wrap">
             <button type="button" id="cb-export-menu-btn" class="btn btn-sm btn-primary" aria-haspopup="true" aria-expanded="false" title="Export card as PDF or PNG">
               <i data-ico="download" data-ico-size="13"></i> <span>Export</span> <span style="font-size:10px; opacity:0.85;">▾</span>
@@ -401,8 +402,10 @@
               </div>
 
               <div class="cb-text-group" data-text-key="title">
-                <label class="label">Card Title</label>
+                <label class="label">Card Title (printed on card)</label>
                 <input type="text" id="cb-field-name" class="input">
+                <label class="label" style="margin-top:6px;" title="Unique filename used for PDF/PNG export and board list (independent from printed Card Title — ideal for tokens with the same title)">File / Export Name</label>
+                <input type="text" id="cb-field-export-name" class="input" placeholder="Auto (same as Card Title)">
                 <div class="row-between" style="margin-top:6px; gap:6px;">
                   <label class="row" style="font-size:10.5px; gap:4px;">
                     <span>Size</span>

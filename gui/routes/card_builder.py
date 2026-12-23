@@ -844,6 +844,81 @@ async def api_cb_save_project(project_id: str, payload: Dict[str, Any] = Body(..
     return {"status": "ok", "project_id": clean_id}
 
 
+@router.post("/project/{project_id}/add-back-face")
+async def api_cb_add_back_face(project_id: str, payload: Dict[str, Any] = Body(default={})):
+    """Add a customizable blank second face (Cara 2 / back face) to a single-faced card project."""
+    clean_id = os.path.basename((project_id or "").strip())
+    if not clean_id or clean_id != project_id or clean_id in (".", ".."):
+        raise HTTPException(status_code=400, detail="ID de proyecto inválido.")
+    root_dir = (payload.get("root_dir") or "").strip() or None
+    project = load_project_file(clean_id, root_dir=root_dir)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+
+    faces = project.get("faces") or []
+    if len(faces) >= 2:
+        return {"status": "ok", "already_exists": True, "project": project}
+
+    blank_card = {
+        "name": "",
+        "mana_cost": "",
+        "type_line": "",
+        "oracle_text": "",
+        "flavor_text": "",
+        "artist": "",
+        "set": "",
+        "collector_number": "",
+        "rarity": "common",
+        "layout": "normal",
+        "frame": "2015",
+        "border_color": "black",
+        "colors": [],
+        "color_identity": [],
+        "image_uris": {},
+    }
+    loop = asyncio.get_running_loop()
+    blank_proj = await loop.run_in_executor(None, lambda: build_card_project(blank_card))
+    back_face = (blank_proj.get("faces") or [None])[0]
+    back_rec = ((blank_proj.get("recipe") or {}).get("recipes") or [None])[0]
+    if not isinstance(back_face, dict):
+        raise HTTPException(status_code=500, detail="No se pudo crear la cara 2.")
+
+    back_face["face_index"] = 1
+    back_face["face_ref"] = "Back"
+    back_face["art_layer"] = {**(back_face.get("art_layer") or {}), "url": "", "source": None, "local_path": None}
+    tl = back_face.get("text_layers") or {}
+    for k in ("title", "mana_cost", "type_line", "oracle_text", "flavor_text"):
+        if isinstance(tl.get(k), dict):
+            tl[k]["text"] = ""
+    if isinstance(tl.get("pt"), dict):
+        tl["pt"]["power"] = None
+        tl["pt"]["toughness"] = None
+    if isinstance(tl.get("collector_info"), dict):
+        tl["collector_info"]["artist"] = ""
+        tl["collector_info"]["text"] = ""
+        tl["collector_info"]["set"] = ""
+
+    faces.append(back_face)
+    project["faces"] = faces
+    project["is_double_faced"] = True
+
+    if isinstance(back_rec, dict):
+        back_rec["face_index"] = 1
+        back_rec["art_layer"] = {**(back_rec.get("art_layer") or {}), "source": None, "local_path": None}
+        rtl = back_rec.get("text_layers") or {}
+        for k in ("title", "mana_cost", "type_line", "oracle_text", "flavor_text"):
+            if isinstance(rtl.get(k), dict):
+                rtl[k]["text"] = ""
+        recipe = project.get("recipe") or {"recipes": []}
+        recs = list(recipe.get("recipes") or [])
+        recs.append(back_rec)
+        recipe["recipes"] = recs
+        project["recipe"] = recipe
+
+    save_project_file(project, root_dir=root_dir)
+    return {"status": "ok", "already_exists": False, "project": project}
+
+
 @router.post("/projects/batch")
 async def api_cb_projects_batch(payload: Dict[str, Any] = Body(...)):
     ids = payload.get("project_ids") if isinstance(payload.get("project_ids"), list) else []

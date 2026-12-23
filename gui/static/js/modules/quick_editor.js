@@ -8,7 +8,7 @@ import {
   renderProjectFace,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './layer_manager.js?v=76';
+} from './layer_manager.js?v=78';
 
 const FRAME_FORMAT_TO_TEMPLATE = {
   regular: 'M15Regular',

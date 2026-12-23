@@ -324,27 +324,29 @@ def draw_cut_lines_on_canvas(
     xs = sorted({margin_x + c * pitch_x for c in range(cols)} | {margin_x + c * pitch_x + card_px[0] for c in range(cols)})
     ys = sorted({margin_y + r * pitch_y for r in range(rows)} | {margin_y + r * pitch_y + card_px[1] for r in range(rows)})
 
+    paper_w, paper_h = paper_px
+
     def _draw_marks(target_draw: ImageDraw.ImageDraw, fill_color) -> None:
         if cut == "corners":
             for x in xs:
                 for y in ys:
                     if y == margin_y:
-                        target_draw.line([(x, y), (x, min(y + mark_px, bottom))], fill=fill_color, width=line_width)
+                        target_draw.line([(x, 0), (x, min(y + mark_px, bottom))], fill=fill_color, width=line_width)
                     elif y == bottom:
-                        target_draw.line([(x, max(y - mark_px, margin_y)), (x, y)], fill=fill_color, width=line_width)
+                        target_draw.line([(x, max(y - mark_px, margin_y)), (x, paper_h - 1)], fill=fill_color, width=line_width)
                     else:
                         target_draw.line([(x, max(y - mark_px // 2, margin_y)), (x, min(y + mark_px // 2, bottom))], fill=fill_color, width=line_width)
                     if x == margin_x:
-                        target_draw.line([(x, y), (min(x + mark_px, right), y)], fill=fill_color, width=line_width)
+                        target_draw.line([(0, y), (min(x + mark_px, right), y)], fill=fill_color, width=line_width)
                     elif x == right:
-                        target_draw.line([(max(x - mark_px, margin_x), y), (x, y)], fill=fill_color, width=line_width)
+                        target_draw.line([(max(x - mark_px, margin_x), y), (paper_w - 1, y)], fill=fill_color, width=line_width)
                     else:
                         target_draw.line([(max(x - mark_px // 2, margin_x), y), (min(x + mark_px // 2, right), y)], fill=fill_color, width=line_width)
         else:
             for x in xs:
-                target_draw.line([(x, margin_y), (x, bottom)], fill=fill_color, width=line_width)
+                target_draw.line([(x, 0), (x, paper_h - 1)], fill=fill_color, width=line_width)
             for y in ys:
-                target_draw.line([(margin_x, y), (right, y)], fill=fill_color, width=line_width)
+                target_draw.line([(0, y), (paper_w - 1, y)], fill=fill_color, width=line_width)
 
     if not is_back:
         _draw_marks(ImageDraw.Draw(canvas), line_color)

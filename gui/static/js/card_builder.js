@@ -38,7 +38,7 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=76';
+} from './modules/layer_manager.js?v=78';
 import { QuickEditor } from './modules/quick_editor.js?v=15';
 
 initThemeAndNavbar('card-builder');
@@ -241,6 +241,8 @@ function applyFaceSnapshot(target, snap, face) {
 // "Face 1 // Face 2" for double-faced cards (card.face_names, kept in state.json), else the
 // card's name. card.name itself is the title drawn on the face currently shown.
 function cardDisplayName(card) {
+  const exp = String(card?.export_name || '').trim();
+  if (exp) return exp;
   const names = Array.isArray(card?.face_names) ? card.face_names.filter((n) => String(n || '').trim()) : [];
   if (names.length >= 2) return names.join(' // ');
   return card?.name || 'Untitled';
@@ -2403,7 +2405,10 @@ function renderLists() {
       row.innerHTML = `
         <img class="cb-list-thumb" src="${thumbSrc}" alt="${card.name || ''}" loading="lazy">
         <div style="flex:1; min-width:0;">
-          <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
+          <div class="row-between" style="gap:4px; align-items:center;">
+          <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;" title="${cardDisplayName(card)}">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
+          <button type="button" class="btn btn-sm cb-grid-rename-btn" title="Rename card" aria-label="Rename card" style="padding:1px 5px; font-size:11px; flex-shrink:0;">✎</button>
+        </div>
           <div style="font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${card.type_line || ''}</div>
         </div>
         <span style="font-size:11px; color:var(--text-muted);">×${card.count || 1}</span>
@@ -2490,7 +2495,10 @@ function renderLists() {
         <button type="button" class="cb-grid-dup-btn" title="Duplicate card (independent copy)" aria-label="Duplicate card">⧉</button>
         <button type="button" class="cb-grid-del-btn" title="Remove card from board" aria-label="Remove card">✕</button>
         ${thumbHtml}
-        <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
+        <div class="row-between" style="gap:4px; align-items:center;">
+          <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;" title="${cardDisplayName(card)}">${faceBadgeHtml(card)}${cardDisplayName(card)}</div>
+          <button type="button" class="btn btn-sm cb-grid-rename-btn" title="Rename card" aria-label="Rename card" style="padding:1px 5px; font-size:11px; flex-shrink:0;">✎</button>
+        </div>
         <div class="row-between" style="font-size:11px; color:var(--text-muted);">
           <span>×${card.count || 1}</span>
           <label class="row" style="gap:4px; cursor:pointer;" data-stop="1">
@@ -2499,6 +2507,10 @@ function renderLists() {
           </label>
         </div>
       `;
+      item.querySelector('.cb-grid-rename-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        renameCardOnBoard(card.id);
+      });
       item.querySelector('.cb-grid-dup-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         duplicateCardOnBoard(card.id);
@@ -2532,7 +2544,7 @@ function renderLists() {
       const row = document.createElement('div');
       row.className = 'cb-ready-item';
       row.innerHTML = `
-        <span style="font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${card.name} (×${card.count || 1})</span>
+        <span style="font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${cardDisplayName(card)} (×${card.count || 1})</span>
         <button type="button" class="btn btn-sm" data-act="unready" title="Return to editing">✕</button>
       `;
       row.querySelector('[data-act="unready"]').addEventListener('click', (e) => {
@@ -2821,19 +2833,85 @@ async function duplicateCardOnBoard(cardId) {
   showToast(`Duplicated "${src.name || 'card'}" as "${copyName}".`);
 }
 
+async function renameCardOnBoard(cardId) {
+  const card = getCards().find((c) => c.id === cardId);
+  if (!card) return;
+  const currentFileName = (card.export_name || card.name || '').trim() || 'Untitled';
+  const nextRaw = prompt('Nombre de archivo / identificador (no cambia el título impreso en la carta):', currentFileName);
+  if (nextRaw === null) return;
+  const nextName = nextRaw.trim();
+  if (!nextName) return showToast('El nombre no puede estar vacío.');
+
+  card.export_name = nextName;
+  if (state.project && (card.project_id || card.id) === state.project.project_id) {
+    state.project.name = nextName;
+    if (activeCardId === card.id) {
+      const expEl = document.getElementById('cb-field-export-name');
+      if (expEl) expEl.value = nextName;
+    }
+  }
+  const pid = card.project_id || card.id;
+  const rdir = getActiveRootDir() || '';
+  if (pid && rdir) {
+    try {
+      const pr = await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}?root_dir=${encodeURIComponent(rdir)}`);
+      if (pr.ok) {
+        const proj = await pr.json();
+        proj.name = nextName;
+        await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project: proj, root_dir: rdir }),
+        });
+      }
+    } catch {}
+  }
+  renderLists();
+  persistState(true);
+  showToast(`Nombre de exportación cambiado a "${nextName}" (el título impreso no cambió).`);
+}
+
+let _projectNameSyncTimer = null;
+function scheduleSyncProjectName(card, newName) {
+  const clean = String(newName || '').trim();
+  if (!clean) return;
+  if (state.project && (card.project_id || card.id) === state.project.project_id) {
+    state.project.name = clean;
+  }
+  const pid = card?.project_id || card?.id;
+  const rdir = getActiveRootDir() || '';
+  if (!pid || !rdir) return;
+  if (_projectNameSyncTimer) clearTimeout(_projectNameSyncTimer);
+  _projectNameSyncTimer = setTimeout(async () => {
+    _projectNameSyncTimer = null;
+    try {
+      if (state.project && state.project.project_id === pid) {
+        await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project: state.project, root_dir: rdir }),
+        });
+      }
+    } catch {}
+  }, 600);
+}
+
 async function createBlankCard() {
   const cb = ensureCardBuilderState();
+  const existingNames = new Set((cb.cards || []).map((c) => String(c.export_name || c.name || '').trim().toLowerCase()));
+  const shortTag = Math.random().toString(36).slice(2, 6);
+  let idx = (cb.cards || []).length + 1;
+  let defaultName = `Card_${idx}_${shortTag}`;
+  while (existingNames.has(defaultName.toLowerCase())) {
+    idx += 1;
+    defaultName = `Card_${idx}_${shortTag}`;
+  }
+  const prompted = prompt('Nombre de archivo / identificador para la carta en blanco (independiente del título impreso):', defaultName);
+  if (prompted === null) return;
+  const cardName = prompted.trim() || defaultName;
+
   setGlobalLoading(true, 'Creating blank card...');
   try {
-    const existingNames = new Set((cb.cards || []).map((c) => String(c.name || '').trim().toLowerCase()));
-    const shortTag = Math.random().toString(36).slice(2, 6);
-    let idx = (cb.cards || []).length + 1;
-    let cardName = `Card_${idx}_${shortTag}`;
-    while (existingNames.has(cardName.toLowerCase())) {
-      idx += 1;
-      cardName = `Card_${idx}_${shortTag}`;
-    }
-
     const resp = await fetch('/api/card-builder/create-blank', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2848,7 +2926,8 @@ async function createBlankCard() {
     const card = {
       id: pid,
       project_id: pid,
-      name: project.name || cardName,
+      name: '',
+      export_name: project.name || cardName,
       official_name: '',
       original_name: '',
       mana_cost: '',
@@ -3185,6 +3264,8 @@ function populateDetailControls(card) {
   document.getElementById('cb-detail-ready-check').checked = getReadyIds().has(card.id);
   if (card.original_name === undefined) card.original_name = card.official_name || card.name || '';
   document.getElementById('cb-field-name').value = card.name || '';
+  const expNameEl = document.getElementById('cb-field-export-name');
+  if (expNameEl) expNameEl.value = card.export_name || '';
   document.getElementById('cb-field-official-name').value = card.official_name || '';
   document.getElementById('cb-field-mana').value = card.mana_cost || '';
   document.getElementById('cb-field-type').value = card.type_line || '';
@@ -3536,6 +3617,9 @@ function bindDetailEvents() {
   syncField('cb-field-name', (c, v) => {
     if (c.original_name === undefined) c.original_name = c.official_name || c.name || '';
     c.name = v;
+    if ((state.faceIndex ?? 0) === 0 && !String(c.export_name || '').trim()) {
+      scheduleSyncProjectName(c, v);
+    }
     if (!c._official_manually_edited && c.original_name) {
       if (v.trim() && v.trim() !== c.original_name.trim()) {
         c.official_name = c.original_name;
@@ -3549,6 +3633,15 @@ function bindDetailEvents() {
     const offColorEl = document.getElementById('cb-color-official');
     if (offColorEl && toRes.official?.color) offColorEl.value = toRes.official.color;
     layerManager?.render(c);
+  });
+  document.getElementById('cb-field-export-name')?.addEventListener('input', (e) => {
+    const c = getActiveCard();
+    if (!c) return;
+    const clean = String(e.target.value || '').trim();
+    c.export_name = clean;
+    scheduleSyncProjectName(c, clean || c.name);
+    renderLists();
+    persistState(true);
   });
   syncField('cb-field-official-name', (c, v) => {
     c._official_manually_edited = true;
@@ -4802,6 +4895,11 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
     // 1. Pre-check collisions BEFORE building expensive canvas frameSpecs so skipped cards cost 0ms.
     let collisionMode = 'overwrite';
     let customNames = {};
+    cards.forEach((c) => {
+      const pid = c.project_id || c.id || state.project?.project_id;
+      const exp = String(c.export_name || '').trim();
+      if (pid && exp) customNames[pid] = exp;
+    });
     const skippedSet = new Set();
 
     const checkResp = await fetch('/api/card-builder/export-batch', {
@@ -4815,6 +4913,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         export_format: format,
         export_dpi: dpi,
         collision_mode: 'check',
+        custom_names: customNames,
       }),
     });
     const checkData = await checkResp.json().catch(() => ({}));
@@ -4831,7 +4930,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
       const resolution = await promptCardBuilderExportCollision(checkData.collisions || []);
       if (!resolution) return { cancelled: true };
       collisionMode = resolution.mode || 'overwrite';
-      customNames = resolution.custom_names || {};
+      customNames = { ...customNames, ...(resolution.custom_names || {}) };
       (resolution.skip_ids || []).forEach((id) => skippedSet.add(id));
     }
 
@@ -4976,7 +5075,7 @@ async function exportBacks(cards, dpi, skipExisting = false) {
   for (const c of cards) {
     const src = cardBackSource(c);
     if (src.kind === 'transform') continue;
-    entries.push({ name: c.name || c.id, source: src.url });
+    entries.push({ name: c.export_name || c.name || c.id, source: src.url });
   }
   if (!entries.length) return 0;
   const resp = await fetch('/api/card-builder/export-backs', {
@@ -5377,6 +5476,46 @@ function syncProjectFaceSelect() {
       : '<option value="0">Cara 1</option>';
     sel.value = String(state.faceIndex ?? 0);
   });
+  const addFace2Btn = document.getElementById('cb-add-face2-btn');
+  if (addFace2Btn) {
+    addFace2Btn.style.display = (state.project && faces.length < 2) ? 'inline-flex' : 'none';
+  }
+}
+
+async function addCustomBackFace() {
+  const card = getActiveCard();
+  if (!card || !state.project) return showToast('Abre una carta primero.');
+  if ((state.project.faces || []).length >= 2) {
+    await switchProjectFace(1);
+    return;
+  }
+  const pid = state.project.project_id || card.project_id || card.id;
+  const rdir = getActiveRootDir() || '';
+  rememberProjectFaceEdits();
+  setGlobalLoading(true, 'Agregando Cara 2 (Back custom)...');
+  try {
+    const resp = await fetch(`/api/card-builder/project/${encodeURIComponent(pid)}/add-back-face`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root_dir: rdir }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.project) {
+      throw new Error(data.detail || `Error agregando Cara 2 (${resp.status})`);
+    }
+    state.project = data.project;
+    card.face_names = [card.name || card.export_name || 'Front', 'Back'];
+    syncProjectFaceSelect();
+    await showProjectFace(1);
+    captureActiveFaceEdits();
+    renderLists();
+    persistState(true);
+    showToast('Cara 2 agregada — ahora puedes personalizar el back de esta carta.');
+  } catch (err) {
+    showToast(err.message || 'Error agregando Cara 2');
+  } finally {
+    setGlobalLoading(false);
+  }
 }
 
 async function showProjectFace(faceIndex) {
@@ -5730,6 +5869,7 @@ function bindProjectPanels() {
   document.getElementById('cb-sf-import')?.addEventListener('click', importFromScryfall);
   document.getElementById('cb-sf-face')?.addEventListener('change', (e) => switchProjectFace(e.target.value));
   document.getElementById('cb-stage-face-select')?.addEventListener('change', (e) => switchProjectFace(e.target.value));
+  document.getElementById('cb-add-face2-btn')?.addEventListener('click', addCustomBackFace);
   const exportMenuBtn = document.getElementById('cb-export-menu-btn');
   const exportMenuWrap = document.getElementById('cb-export-menu-wrap');
   const exportMenuPop = document.getElementById('cb-export-menu-popover');
