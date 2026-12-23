@@ -5308,18 +5308,41 @@ function bindChangeArtModal() {
     populateDetailControls(card);
   }
 
-  async function searchMpcFillArt() {
+  let mpcCurrentPage = 1;
+  let mpcTotalPages = 1;
+  const MPC_PAGE_SIZE = 36;
+
+  async function searchMpcFillArt(page = 1) {
     const q = (document.getElementById('cb-ca-mpc-q')?.value || '').trim();
     const grid = document.getElementById('cb-ca-mpc-grid');
+    const pager = document.getElementById('cb-ca-mpc-pager');
+    const pagerInfo = document.getElementById('cb-ca-mpc-pager-info');
+    const prevBtn = document.getElementById('cb-ca-mpc-prev');
+    const nextBtn = document.getElementById('cb-ca-mpc-next');
     if (!grid || !q) return;
+    mpcCurrentPage = Math.max(1, Number(page) || 1);
     grid.innerHTML = 'Querying MPCFill...';
+    if (pager) pager.style.display = 'none';
     try {
-      const resp = await fetch(`/api/art/mpcfill?q=${encodeURIComponent(q)}&limit=36`);
+      const resp = await fetch(`/api/art/mpcfill?q=${encodeURIComponent(q)}&page=${mpcCurrentPage}&page_size=${MPC_PAGE_SIZE}`);
       const data = await resp.json();
       grid.innerHTML = '';
       if (!resp.ok || !data.results?.length) {
         grid.innerHTML = `<p style="color:var(--text-muted); grid-column:1/-1;">No results found on MPCFill for "${q}".</p>`;
         return;
+      }
+      mpcCurrentPage = data.page || mpcCurrentPage;
+      mpcTotalPages = data.total_pages || 1;
+      const total = data.total ?? data.results.length;
+      if (pager && total > 0) {
+        pager.style.display = 'flex';
+        const fromIdx = (mpcCurrentPage - 1) * (data.page_size || MPC_PAGE_SIZE) + 1;
+        const toIdx = Math.min(total, fromIdx + data.results.length - 1);
+        if (pagerInfo) {
+          pagerInfo.textContent = `Showing ${fromIdx}–${toIdx} of ${total} MPCFill arts · Page ${mpcCurrentPage} / ${mpcTotalPages}`;
+        }
+        if (prevBtn) prevBtn.disabled = mpcCurrentPage <= 1;
+        if (nextBtn) nextBtn.disabled = mpcCurrentPage >= mpcTotalPages;
       }
       data.results.forEach((it) => {
         const el = document.createElement('div');
@@ -5340,6 +5363,7 @@ function bindChangeArtModal() {
         });
         grid.appendChild(el);
       });
+      grid.scrollTop = 0;
     } catch {
       grid.innerHTML = '<p style="color:var(--danger); grid-column:1/-1;">Error querying MPCFill.</p>';
     }
@@ -5374,8 +5398,14 @@ function bindChangeArtModal() {
   document.getElementById('cb-ca-json-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchLocalJsonArt(); });
   document.getElementById('cb-ca-sf-btn').addEventListener('click', searchScryfallPrints);
   document.getElementById('cb-ca-sf-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchScryfallPrints(); });
-  document.getElementById('cb-ca-mpc-btn')?.addEventListener('click', searchMpcFillArt);
-  document.getElementById('cb-ca-mpc-q')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchMpcFillArt(); });
+  document.getElementById('cb-ca-mpc-btn')?.addEventListener('click', () => searchMpcFillArt(1));
+  document.getElementById('cb-ca-mpc-q')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchMpcFillArt(1); });
+  document.getElementById('cb-ca-mpc-prev')?.addEventListener('click', () => {
+    if (mpcCurrentPage > 1) searchMpcFillArt(mpcCurrentPage - 1);
+  });
+  document.getElementById('cb-ca-mpc-next')?.addEventListener('click', () => {
+    if (mpcCurrentPage < mpcTotalPages) searchMpcFillArt(mpcCurrentPage + 1);
+  });
   document.getElementById('cb-ca-wm-btn')?.addEventListener('click', searchWikimediaArt);
   document.getElementById('cb-ca-wm-q')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchWikimediaArt(); });
   const upInput = document.getElementById('cb-ca-upload-input');

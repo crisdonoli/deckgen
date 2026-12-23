@@ -2,7 +2,9 @@ import hashlib
 import io
 import os
 import re
+import time
 import urllib.parse
+from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -58,56 +60,105 @@ async def api_art_scryfall_prints(name: str = Query(...)):
     return {"name": name, "prints": prints, "count": len(prints)}
 
 
+_MPCFILL_IDS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_MPCFILL_IDS_TTL = 600.0
+
+
 @router.get("/mpcfill")
-async def api_art_mpcfill(q: str = Query(...), limit: int = Query(default=36, ge=1, le=60)):
+async def api_art_mpcfill(
+    q: str = Query(...),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=36, ge=1, le=60),
+    limit: Optional[int] = Query(default=None, ge=1, le=60),
+):
     global _MPCFILL_SOURCES_CACHE
     query = q.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Query requerida.")
+    eff_size = limit if limit is not None else page_size
     headers = {"User-Agent": _UA, "Accept": "application/json"}
+    cache_key = query.lower()
     try:
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)) as client:
-            if not _MPCFILL_SOURCES_CACHE:
-                rs = await client.get("https://mpcfill.com/2/sources/", headers=headers)
-                if rs.status_code == 200:
-                    src_data = rs.json().get("results") or {}
-                    _MPCFILL_SOURCES_CACHE = [[int(k), True] for k in src_data.keys()]
-            sources = _MPCFILL_SOURCES_CACHE or []
+            all_ids: list[str] = []
+            cached_entry = _MPCFILL_IDS_CACHE.get(cache_key)
+            now = time.monotonic()
+            if cached_entry and (now - cached_entry[0]) < _MPCFILL_IDS_TTL:
+                all_ids = cached_entry[1]
+            else:
+                if not _MPCFILL_SOURCES_CACHE:
+                    rs = await client.get("https://mpcfill.com/2/sources/", headers=headers)
+                    if rs.status_code == 200:
+                        src_data = rs.json().get("results") or {}
+                        _MPCFILL_SOURCES_CACHE = [[int(k), True] for k in src_data.keys()]
+                sources = _MPCFILL_SOURCES_CACHE or []
 
-            ids = []
-            for fuzzy in (False, True):
-                payload = {
-                    "searchSettings": {
-                        "searchTypeSettings": {"fuzzySearch": fuzzy, "filterCardbacks": False},
-                        "sourceSettings": {"sources": sources},
-                        "filterSettings": {
-                            "minimumDPI": 0,
-                            "maximumDPI": 2400,
-                            "maximumSize": 30,
-                            "languages": ["EN"],
-                            "includesTags": [],
-                            "excludesTags": [],
-                        },
-                    },
-                    "queries": [{"query": query, "cardType": "CARD"}],
-                }
-                r_search = await client.post("https://mpcfill.com/2/editorSearch/", json=payload, headers=headers)
-                if r_search.status_code == 200:
-                    res_map = r_search.json().get("results") or {}
-                    for val in res_map.values():
-                        card_ids = (val or {}).get("CARD") or []
-                        if card_ids:
-                            ids = card_ids[:limit]
+                seen_ids: set[str] = set()
+                for card_type in ("CARD", "TOKEN"):
+                    for fuzzy in (False, True):
+                        payload = {
+                            "searchSettings": {
+                                "searchTypeSettings": {"fuzzySearch": fuzzy, "filterCardbacks": False},
+                                "sourceSettings": {"sources": sources},
+                                "filterSettings": {
+                                    "minimumDPI": 0,
+                                    "maximumDPI": 2400,
+                                    "maximumSize": 30,
+                                    "languages": ["EN"],
+                                    "includesTags": [],
+                                    "excludesTags": [],
+                                },
+                            },
+                            "queries": [{"query": query, "cardType": card_type}],
+                        }
+                        r_search = await client.post("https://mpcfill.com/2/editorSearch/", json=payload, headers=headers)
+                        if r_search.status_code == 200:
+                            res_map = r_search.json().get("results") or {}
+                            for val in res_map.values():
+                                for cid in (val or {}).get(card_type) or []:
+                                    if cid not in seen_ids:
+                                        seen_ids.add(cid)
+                                        all_ids.append(cid)
+                        if all_ids:
                             break
-                if ids:
-                    break
+                    if all_ids:
+                        break
 
-            if not ids:
-                return {"query": query, "results": [], "count": 0}
+                if len(_MPCFILL_IDS_CACHE) >= 64:
+                    oldest_key = min(_MPCFILL_IDS_CACHE, key=lambda k: _MPCFILL_IDS_CACHE[k][0])
+                    _MPCFILL_IDS_CACHE.pop(oldest_key, None)
+                _MPCFILL_IDS_CACHE[cache_key] = (now, all_ids)
+
+            total = len(all_ids)
+            if total == 0:
+                return {
+                    "query": query,
+                    "results": [],
+                    "count": 0,
+                    "total": 0,
+                    "page": 1,
+                    "page_size": eff_size,
+                    "total_pages": 1,
+                    "has_more": False,
+                }
+
+            total_pages = max(1, (total + eff_size - 1) // eff_size)
+            safe_page = max(1, min(page, total_pages))
+            start = (safe_page - 1) * eff_size
+            ids = all_ids[start : start + eff_size]
 
             r_cards = await client.post("https://mpcfill.com/2/cards/", json={"cardIdentifiers": ids}, headers=headers)
             if r_cards.status_code != 200:
-                return {"query": query, "results": [], "count": 0}
+                return {
+                    "query": query,
+                    "results": [],
+                    "count": 0,
+                    "total": total,
+                    "page": safe_page,
+                    "page_size": eff_size,
+                    "total_pages": total_pages,
+                    "has_more": safe_page < total_pages,
+                }
 
             cards_map = r_cards.json().get("results") or {}
             results = []
@@ -128,7 +179,16 @@ async def api_art_mpcfill(q: str = Query(...), limit: int = Query(default=36, ge
                     "thumb_url": thumb,
                     "image_url": full_url,
                 })
-            return {"query": query, "results": results, "count": len(results)}
+            return {
+                "query": query,
+                "results": results,
+                "count": len(results),
+                "total": total,
+                "page": safe_page,
+                "page_size": eff_size,
+                "total_pages": total_pages,
+                "has_more": safe_page < total_pages,
+            }
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Error consultando MPCFill: {exc}")
 

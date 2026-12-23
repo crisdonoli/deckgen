@@ -35,6 +35,7 @@ from services.card_project import (
     load_project_file,
     normalize_basic_land_name,
     prefetch_cards_collection,
+    recover_cached_asset,
     register_card_project,
     resolve_card,
     save_project_file,
@@ -958,6 +959,9 @@ async def api_cb_projects_save_batch(payload: Dict[str, Any] = Body(...)):
 async def api_cb_asset(key: str):
     path = cache_path_for_key(key)
     if not path or not os.path.isfile(path):
+        loop = asyncio.get_running_loop()
+        path = await loop.run_in_executor(None, recover_cached_asset, key)
+    if not path or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Asset no encontrado.")
     return FileResponse(path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
@@ -1031,7 +1035,10 @@ def _resolve_art_ref(ref, root_dir=None):
     if parsed.scheme in ("http", "https") and parsed.netloc:
         return raw
     if parsed.path.startswith(_ASSET_URL_PREFIX):
-        path = cache_path_for_key(urllib.parse.unquote(parsed.path[len(_ASSET_URL_PREFIX):]))
+        key = urllib.parse.unquote(parsed.path[len(_ASSET_URL_PREFIX):])
+        path = cache_path_for_key(key)
+        if not path or not os.path.isfile(path):
+            path = recover_cached_asset(key, root_dir=root_dir)
         return path if path and os.path.isfile(path) else None
     if parsed.path == _ART_PROXY_PATH:
         qs = urllib.parse.parse_qs(parsed.query)

@@ -695,6 +695,11 @@ def load_project_from_dir(root_dir: str) -> Dict[str, Any]:
     ):
         abs_root = os.path.dirname(abs_root)
     ensure_workspace_subdirs(abs_root)
+    try:
+        from services.card_project import remember_project_root
+        remember_project_root(abs_root)
+    except Exception:
+        pass
     sp = _state_dir_paths(abs_root)
     legacy_path = os.path.join(abs_root, STATE_FILENAME)
 

@@ -213,13 +213,147 @@ def _url_ext(url: str) -> str:
     return ext if ext in (".png", ".jpg", ".jpeg", ".svg", ".webp") else ".bin"
 
 
+_ASSET_SOURCE_URLS: dict[str, str] = {}
+_ASSET_SCAN_LOCK = threading.Lock()
+_SCANNED_JSON_DIRS: dict[str, float] = {}
+_KNOWN_PROJECT_ROOTS: list[str] = []
+
+
+def remember_project_root(root_dir: str | None) -> None:
+    if not root_dir:
+        return
+    abs_root = os.path.abspath(str(root_dir).strip())
+    if not os.path.isdir(abs_root):
+        return
+    with _ASSET_SCAN_LOCK:
+        if abs_root in _KNOWN_PROJECT_ROOTS:
+            _KNOWN_PROJECT_ROOTS.remove(abs_root)
+        _KNOWN_PROJECT_ROOTS.insert(0, abs_root)
+        if len(_KNOWN_PROJECT_ROOTS) > 20:
+            _KNOWN_PROJECT_ROOTS.pop()
+
+
+def _alternate_cache_dirs() -> list[str]:
+    cur = os.path.normcase(os.path.abspath(CACHE_DIR))
+    cands = [
+        os.path.join(DATA_DIR, "cache", "scryfall"),
+        os.path.join(os.path.expanduser("~"), ".cache", "deckgen", "scryfall"),
+    ]
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        cands.append(os.path.join(local_app, "DeckGenStudio", "cache", "scryfall"))
+    out: list[str] = []
+    seen = {cur}
+    for c in cands:
+        ac = os.path.normcase(os.path.abspath(c))
+        if ac not in seen and os.path.isdir(c):
+            seen.add(ac)
+            out.append(c)
+    return out
+
+
+def _register_asset_url(url: str | None) -> None:
+    u = str(url or "").strip()
+    if not u.startswith(("http://", "https://")):
+        return
+    _ASSET_SOURCE_URLS[cache_name(u)] = u
+
+
+def _index_project_asset_urls(project: dict | None) -> None:
+    if not isinstance(project, dict):
+        return
+    _register_asset_url((project.get("set_symbol") or {}).get("source"))
+    for face in project.get("faces") or []:
+        if not isinstance(face, dict):
+            continue
+        art = face.get("art_layer") or {}
+        _register_asset_url(art.get("source_original"))
+        _register_asset_url(art.get("source"))
+        _register_asset_url((face.get("set_symbol") or {}).get("source"))
+    for rec in (project.get("recipe") or {}).get("recipes") or []:
+        if not isinstance(rec, dict):
+            continue
+        r_art = rec.get("art_layer") or {}
+        _register_asset_url(r_art.get("source"))
+        _register_asset_url(r_art.get("source_original"))
+
+
+def _scan_project_json_dirs(root_dir: str | None = None) -> None:
+    dirs: list[str] = []
+    if root_dir and os.path.isdir(root_dir):
+        remember_project_root(root_dir)
+    with _ASSET_SCAN_LOCK:
+        roots = list(_KNOWN_PROJECT_ROOTS)
+    for r in roots:
+        d = os.path.join(r, "cards", "json")
+        if os.path.isdir(d) and d not in dirs:
+            dirs.append(d)
+    if os.path.isdir(PROJECTS_DIR) and PROJECTS_DIR not in dirs:
+        dirs.append(PROJECTS_DIR)
+
+    for d in dirs:
+        try:
+            dir_mtime = os.path.getmtime(d)
+        except OSError:
+            continue
+        with _ASSET_SCAN_LOCK:
+            if _SCANNED_JSON_DIRS.get(d) == dir_mtime:
+                continue
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            continue
+        for fname in entries:
+            if not fname.endswith(".json"):
+                continue
+            fpath = os.path.join(d, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as fh:
+                    proj = json.load(fh)
+                _index_project_asset_urls(proj)
+            except (OSError, ValueError):
+                continue
+        with _ASSET_SCAN_LOCK:
+            _SCANNED_JSON_DIRS[d] = dir_mtime
+
+
 def cache_name(url: str) -> str:
     return hashlib.sha1(url.encode("utf-8")).hexdigest() + _url_ext(url)
 
 
 def cache_path_for_key(key: str) -> str:
     name = os.path.basename(key)
-    return os.path.join(CACHE_DIR, name) if name == key else ""
+    if name != key or not name:
+        return ""
+    primary = os.path.join(CACHE_DIR, name)
+    if os.path.isfile(primary) and os.path.getsize(primary) > 0:
+        return primary
+    for alt_dir in _alternate_cache_dirs():
+        alt_path = os.path.join(alt_dir, name)
+        if os.path.isfile(alt_path) and os.path.getsize(alt_path) > 0:
+            return alt_path
+    return primary
+
+
+def recover_cached_asset(key: str, root_dir: str | None = None) -> str:
+    """Resolve a cached Scryfall asset by key, checking alternate local caches and
+    re-downloading from the original Scryfall URL stored in cards/json/*.json if missing."""
+    name = os.path.basename(key)
+    if name != key or not name:
+        return ""
+    existing = cache_path_for_key(name)
+    if existing and os.path.isfile(existing) and os.path.getsize(existing) > 0:
+        return existing
+    orig_url = _ASSET_SOURCE_URLS.get(name)
+    if not orig_url:
+        _scan_project_json_dirs(root_dir=root_dir)
+        orig_url = _ASSET_SOURCE_URLS.get(name)
+    if not orig_url:
+        return ""
+    try:
+        return download(orig_url)
+    except Exception:
+        return ""
 
 
 def asset_url(path: str) -> str:
@@ -792,6 +926,7 @@ def load_project_file(project_id: str, root_dir: str | None = None):
         return None
     path = None
     if root_dir and os.path.isdir(root_dir):
+        remember_project_root(root_dir)
         alt = os.path.join(os.path.abspath(root_dir), "cards", "json", "%s.json" % project_id)
         if os.path.isfile(alt):
             path = alt
@@ -803,6 +938,7 @@ def load_project_file(project_id: str, root_dir: str | None = None):
         return None
     with open(path, "r", encoding="utf-8") as f:
         project = json.load(f)
+    _index_project_asset_urls(project)
     return _normalize_loaded_project(project)
 
 
