@@ -150,6 +150,24 @@ async def api_deck_import_cards(payload: Dict[str, Any] = Body(...)):
     return {"status": "ok", "cards": imported, "errors": errors}
 
 
+def _paired_backs_dir_for_source(root_dir: str, source_dir: str) -> Optional[str]:
+    if not root_dir:
+        return None
+    fronts_root = os.path.abspath(os.path.join(root_dir, "cards", "fronts"))
+    backs_root = os.path.abspath(os.path.join(root_dir, "cards", "backs"))
+    if source_dir:
+        abs_src = os.path.abspath(source_dir)
+        try:
+            rel = os.path.relpath(abs_src, fronts_root)
+            if rel and rel != "." and not rel.startswith(".."):
+                sub_backs = os.path.join(backs_root, rel)
+                if os.path.isdir(sub_backs):
+                    return sub_backs
+        except ValueError:
+            pass
+    return backs_root
+
+
 @router.post("/preview")
 async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
     raw_source = (payload.get("source_folder") or "").strip()
@@ -213,7 +231,7 @@ async def api_deck_preview(payload: Dict[str, Any] = Body(...)):
                 custom_backs=custom_backs,
                 dfc_pairs=dfc_pairs,
                 dfc_as_backs=dfc_as_backs,
-                paired_backs_dir=os.path.join(root_dir, "cards", "backs") if root_dir else None,
+                paired_backs_dir=_paired_backs_dir_for_source(root_dir, source_dir),
                 back_offset_mm=back_offset_mm,
                 bleed_mm=bleed_mm,
                 card_counts=card_counts,
@@ -303,7 +321,7 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
     dest_dir = resolve_collision_target(paths["sheets"], export_base_name, collision_mode or "version")
     _reset_progress("Iniciando generación de hojas...", percent=3)
 
-    paired_backs_dir = os.path.join(root_dir, "cards", "backs") if root_dir else None
+    paired_backs_dir = _paired_backs_dir_for_source(root_dir, source_dir)
     common_kwargs = dict(
         source_dir=source_dir,
         paper=paper,

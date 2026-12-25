@@ -859,59 +859,25 @@ async def api_cb_add_back_face(project_id: str, payload: Dict[str, Any] = Body(d
     faces = project.get("faces") or []
     if len(faces) >= 2:
         return {"status": "ok", "already_exists": True, "project": project}
+    if not faces or not isinstance(faces[0], dict):
+        raise HTTPException(status_code=500, detail="No se encontró la cara 1 para duplicar.")
 
-    blank_card = {
-        "name": "",
-        "mana_cost": "",
-        "type_line": "",
-        "oracle_text": "",
-        "flavor_text": "",
-        "artist": "",
-        "set": "",
-        "collector_number": "",
-        "rarity": "common",
-        "layout": "normal",
-        "frame": "2015",
-        "border_color": "black",
-        "colors": [],
-        "color_identity": [],
-        "image_uris": {},
-    }
-    loop = asyncio.get_running_loop()
-    blank_proj = await loop.run_in_executor(None, lambda: build_card_project(blank_card))
-    back_face = (blank_proj.get("faces") or [None])[0]
-    back_rec = ((blank_proj.get("recipe") or {}).get("recipes") or [None])[0]
-    if not isinstance(back_face, dict):
-        raise HTTPException(status_code=500, detail="No se pudo crear la cara 2.")
+    import copy
 
+    back_face = copy.deepcopy(faces[0])
     back_face["face_index"] = 1
-    back_face["face_ref"] = "Back"
-    back_face["art_layer"] = {**(back_face.get("art_layer") or {}), "url": "", "source": None, "local_path": None}
-    tl = back_face.get("text_layers") or {}
-    for k in ("title", "mana_cost", "type_line", "oracle_text", "flavor_text"):
-        if isinstance(tl.get(k), dict):
-            tl[k]["text"] = ""
-    if isinstance(tl.get("pt"), dict):
-        tl["pt"]["power"] = None
-        tl["pt"]["toughness"] = None
-    if isinstance(tl.get("collector_info"), dict):
-        tl["collector_info"]["artist"] = ""
-        tl["collector_info"]["text"] = ""
-        tl["collector_info"]["set"] = ""
+    front_title = ((back_face.get("text_layers") or {}).get("title") or {}).get("text") or project.get("name") or ""
+    back_face["face_ref"] = f"{front_title} (Back)" if front_title else "Back"
 
     faces.append(back_face)
     project["faces"] = faces
     project["is_double_faced"] = True
 
-    if isinstance(back_rec, dict):
+    recipe = project.get("recipe") or {"recipes": []}
+    recs = list(recipe.get("recipes") or [])
+    if recs and isinstance(recs[0], dict):
+        back_rec = copy.deepcopy(recs[0])
         back_rec["face_index"] = 1
-        back_rec["art_layer"] = {**(back_rec.get("art_layer") or {}), "source": None, "local_path": None}
-        rtl = back_rec.get("text_layers") or {}
-        for k in ("title", "mana_cost", "type_line", "oracle_text", "flavor_text"):
-            if isinstance(rtl.get(k), dict):
-                rtl[k]["text"] = ""
-        recipe = project.get("recipe") or {"recipes": []}
-        recs = list(recipe.get("recipes") or [])
         recs.append(back_rec)
         recipe["recipes"] = recs
         project["recipe"] = recipe
@@ -1164,6 +1130,41 @@ def _face_specs(raw) -> Dict[int, Any]:
     return out
 
 
+def _safe_folder_segment(raw: Any) -> str:
+    """Sanitize a Card Builder folder name into a single safe subdirectory name, or '' if none."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned or cleaned in (".", ".."):
+        return ""
+    return cleaned
+
+
+@router.post("/folders/ensure")
+async def api_cb_ensure_folder(payload: Dict[str, Any] = Body(...)):
+    """Create (or rename) project card subfolders under cards/fronts and cards/backs."""
+    root_dir = (payload.get("root_dir") or "").strip()
+    if not root_dir or not os.path.isdir(root_dir):
+        raise HTTPException(status_code=400, detail="Invalid active project.")
+    folder = _safe_folder_segment(payload.get("folder"))
+    old_folder = _safe_folder_segment(payload.get("old_folder"))
+    if not folder:
+        raise HTTPException(status_code=400, detail="Invalid folder name.")
+    paths = ensure_workspace_subdirs(root_dir)
+    for base_dir in (paths["fronts"], paths["backs"], os.path.join(paths["cards"], "png")):
+        if old_folder and old_folder != folder:
+            old_p = os.path.join(base_dir, old_folder)
+            new_p = os.path.join(base_dir, folder)
+            if os.path.isdir(old_p) and not os.path.exists(new_p):
+                os.rename(old_p, new_p)
+                continue
+        if base_dir in (paths["fronts"], paths["backs"]):
+            os.makedirs(os.path.join(base_dir, folder), exist_ok=True)
+    return {"status": "ok", "folder": folder}
+
+
 @router.post("/export-batch")
 async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
     """Render each project to PNG or PDF with collision detection (overwrite, rename, auto_tag)."""
@@ -1174,6 +1175,7 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
     export_format = str(payload.get("export_format") or "png").lower()
     collision_mode = str(payload.get("collision_mode") or "overwrite").lower()
     custom_names = payload.get("custom_names") if isinstance(payload.get("custom_names"), dict) else {}
+    folder_by_id = payload.get("folder_by_id") if isinstance(payload.get("folder_by_id"), dict) else {}
     skip_ids = {str(x) for x in (payload.get("skip_ids") or []) if x}
 
     if export_format not in ("png", "pdf"):
@@ -1207,68 +1209,80 @@ async def api_cb_export_batch(payload: Dict[str, Any] = Body(...)):
             stem = safe_card_filename(f"{raw_name or 'card'}_{str(project_id)[:6]}")
         else:
             stem = safe_card_filename(raw_name)
+        folder_seg = "" if target_dir else _safe_folder_segment(folder_by_id.get(project_id) or "")
         face_indexes = sorted({(r.get("face_index") or 0) for r in project["recipe"].get("recipes") or []}) or [0]
         double_faced = len(face_indexes) >= 2
-        loaded_items.append((project_id, project, stem, face_indexes, double_faced))
+        loaded_items.append((project_id, project, stem, folder_seg, face_indexes, double_faced))
 
-    def _paths_for_stem(cand_stem: str, double_faced: bool) -> list[str]:
-        res = [os.path.join(front_dir, f"{cand_stem}.{export_format}")]
+    def _dirs_for_folder(folder_seg: str):
+        if folder_seg:
+            return os.path.join(front_dir, folder_seg), os.path.join(back_dir, folder_seg)
+        return front_dir, back_dir
+
+    def _paths_for_stem(cand_stem: str, folder_seg: str, double_faced: bool) -> list[str]:
+        f_dir, b_dir = _dirs_for_folder(folder_seg)
+        res = [os.path.join(f_dir, f"{cand_stem}.{export_format}")]
         if double_faced:
-            res.append(os.path.join(back_dir, f"{cand_stem}{back_suffix}.{export_format}"))
+            res.append(os.path.join(b_dir, f"{cand_stem}{back_suffix}.{export_format}"))
         return res
 
-    def _next_auto_stem(base_stem: str, double_faced: bool, used: set[str]) -> str:
+    def _next_auto_stem(base_stem: str, folder_seg: str, double_faced: bool, used: set[tuple[str, str]]) -> str:
         idx = 1
         while True:
             cand = f"{base_stem}_{idx}"
-            if cand not in used and not any(os.path.exists(fp) for fp in _paths_for_stem(cand, double_faced)):
+            if (folder_seg, cand) not in used and not any(os.path.exists(fp) for fp in _paths_for_stem(cand, folder_seg, double_faced)):
                 return cand
             idx += 1
 
     if collision_mode == "check":
         collisions = []
-        seen_stems: set[str] = set()
-        for project_id, project, stem, _face_indexes, double_faced in loaded_items:
-            target_paths = _paths_for_stem(stem, double_faced)
+        seen_stems: set[tuple[str, str]] = set()
+        for project_id, project, stem, folder_seg, _face_indexes, double_faced in loaded_items:
+            target_paths = _paths_for_stem(stem, folder_seg, double_faced)
             disk_hit = next((fp for fp in target_paths if os.path.exists(fp)), None)
-            batch_hit = stem in seen_stems
+            batch_hit = (folder_seg, stem) in seen_stems
             if disk_hit or batch_hit:
-                suggested = _next_auto_stem(stem, double_faced, seen_stems)
+                suggested = _next_auto_stem(stem, folder_seg, double_faced, seen_stems)
                 collisions.append({
                     "project_id": project_id,
                     "name": project.get("name") or stem,
                     "stem": stem,
+                    "folder": folder_seg,
                     "existing_path": disk_hit or target_paths[0],
                     "disk_collision": bool(disk_hit),
                     "suggested_name": suggested,
                 })
-                seen_stems.add(suggested)
+                seen_stems.add((folder_seg, suggested))
             else:
-                seen_stems.add(stem)
+                seen_stems.add((folder_seg, stem))
         if collisions:
             return {"status": "collision", "collisions": collisions}
 
     render_jobs = []
     skipped_count = 0
-    used_stems: set[str] = set()
-    for project_id, project, stem, face_indexes, double_faced in loaded_items:
+    used_stems: set[tuple[str, str]] = set()
+    for project_id, project, stem, folder_seg, face_indexes, double_faced in loaded_items:
         if str(project_id) in skip_ids:
             skipped_count += 1
             continue
         final_stem = stem
-        target_paths = _paths_for_stem(final_stem, double_faced)
-        has_conflict = final_stem in used_stems or any(os.path.exists(fp) for fp in target_paths)
+        target_paths = _paths_for_stem(final_stem, folder_seg, double_faced)
+        has_conflict = (folder_seg, final_stem) in used_stems or any(os.path.exists(fp) for fp in target_paths)
         if collision_mode == "skip" and has_conflict:
             skipped_count += 1
             continue
         if collision_mode == "auto_tag" and has_conflict:
-            final_stem = _next_auto_stem(final_stem, double_faced, used_stems)
-        used_stems.add(final_stem)
+            final_stem = _next_auto_stem(final_stem, folder_seg, double_faced, used_stems)
+        used_stems.add((folder_seg, final_stem))
 
+        f_dir, b_dir = _dirs_for_folder(folder_seg)
+        os.makedirs(f_dir, exist_ok=True)
+        if double_faced:
+            os.makedirs(b_dir, exist_ok=True)
         specs = _face_specs(frame_specs.get(project_id))
         for face_index in face_indexes[:2] if double_faced else face_indexes[:1]:
             is_back = double_faced and face_index == face_indexes[1]
-            out_dir, suffix = (back_dir, back_suffix) if is_back else (front_dir, "")
+            out_dir, suffix = (b_dir, back_suffix) if is_back else (f_dir, "")
             out_path = os.path.join(out_dir, f"{final_stem}{suffix}.{export_format}")
             render_jobs.append((project["recipe"], face_index, specs.get(face_index), out_path, is_back))
 
@@ -1352,7 +1366,10 @@ async def api_cb_export_backs(payload: Dict[str, Any] = Body(...)):
             name = safe_card_filename(raw_name)
             if not name:
                 continue
-            dest = os.path.join(backs_dir, f"{name}.pdf")
+            folder_seg = _safe_folder_segment(entry.get("folder") or "")
+            entry_back_dir = os.path.join(backs_dir, folder_seg) if folder_seg else backs_dir
+            os.makedirs(entry_back_dir, exist_ok=True)
+            dest = os.path.join(entry_back_dir, f"{name}.pdf")
             if skip_existing and os.path.isfile(dest):
                 skipped += 1
                 continue

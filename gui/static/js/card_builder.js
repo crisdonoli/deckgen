@@ -38,7 +38,7 @@ import {
   supportsNicknameBar,
   syncCardWithProjectFace,
   syncProjectFaceFromCard,
-} from './modules/layer_manager.js?v=78';
+} from './modules/layer_manager.js?v=79';
 import { QuickEditor } from './modules/quick_editor.js?v=15';
 
 initThemeAndNavbar('card-builder');
@@ -72,12 +72,192 @@ try {
   if (readyFilterSel && ['all', 'not_ready', 'ready'].includes(saved)) readyFilterSel.value = saved;
 } catch {}
 
-// Board cards matching the text filter and the Ready filter (All / Not ready / Ready only).
+let activeFolderFilter = '__all__'; // '__all__' | '__none__' | <folder name>
+
+function getFolders() {
+  const cb = ensureCardBuilderState();
+  if (!Array.isArray(cb.folders)) cb.folders = [];
+  const seen = new Set(cb.folders.map((f) => String(f).toLowerCase()));
+  getCards().forEach((c) => {
+    const f = String(c?.folder || '').trim();
+    if (f && !seen.has(f.toLowerCase())) {
+      seen.add(f.toLowerCase());
+      cb.folders.push(f);
+    }
+  });
+  return cb.folders;
+}
+
+function activeFolderForNewCard() {
+  return (activeFolderFilter && activeFolderFilter !== '__all__' && activeFolderFilter !== '__none__')
+    ? activeFolderFilter
+    : '';
+}
+
+function folderSelectHtml(card) {
+  const folders = getFolders();
+  if (!folders.length) return '';
+  const cur = String(card?.folder || '').trim();
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const opts = [
+    `<option value=""${cur === '' ? ' selected' : ''}>📁 Uncategorized</option>`,
+    ...folders.map((f) => `<option value="${esc(f)}"${cur === f ? ' selected' : ''}>📁 ${esc(f)}</option>`),
+  ].join('');
+  return `<select class="cb-card-folder-sel" data-stop="1" title="Move card to folder">${opts}</select>`;
+}
+
+async function createCardFolder() {
+  const raw = prompt('Nombre de la nueva carpeta (ej. Main Deck, Tokens, Sideboard):', '');
+  if (raw === null) return;
+  const name = raw.replace(/[<>:"/\\|?*]+/g, '_').replace(/\s+/g, ' ').trim();
+  if (!name) return showToast('El nombre de la carpeta no puede estar vacío.');
+  const folders = getFolders();
+  const existing = folders.find((f) => f.toLowerCase() === name.toLowerCase());
+  if (existing) {
+    activeFolderFilter = existing;
+    renderLists();
+    return showToast(`La carpeta "${existing}" ya existe.`);
+  }
+  folders.push(name);
+  activeFolderFilter = name;
+  const rootDir = getActiveRootDir();
+  if (rootDir) {
+    fetch('/api/card-builder/folders/ensure', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root_dir: rootDir, folder: name }),
+    }).catch(() => {});
+  }
+  renderLists();
+  persistState(true);
+  showToast(`Carpeta "${name}" creada.`);
+}
+
+async function renameCardFolder(oldName) {
+  const raw = prompt('Nuevo nombre para la carpeta:', oldName);
+  if (raw === null) return;
+  const next = raw.replace(/[<>:"/\\|?*]+/g, '_').replace(/\s+/g, ' ').trim();
+  if (!next || next === oldName) return;
+  const folders = getFolders();
+  if (folders.some((f) => f.toLowerCase() === next.toLowerCase() && f !== oldName)) {
+    return showToast(`Ya existe una carpeta llamada "${next}".`);
+  }
+  const idx = folders.indexOf(oldName);
+  if (idx >= 0) folders[idx] = next;
+  getCards().forEach((c) => {
+    if (String(c.folder || '') === oldName) c.folder = next;
+  });
+  if (activeFolderFilter === oldName) activeFolderFilter = next;
+  const rootDir = getActiveRootDir();
+  if (rootDir) {
+    fetch('/api/card-builder/folders/ensure', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root_dir: rootDir, folder: next, old_folder: oldName }),
+    }).catch(() => {});
+  }
+  renderLists();
+  persistState(true);
+  showToast(`Carpeta renombrada a "${next}".`);
+}
+
+function deleteCardFolder(name) {
+  const count = getCards().filter((c) => String(c.folder || '') === name).length;
+  const msg = count > 0
+    ? `¿Eliminar la carpeta "${name}"? Las ${count} carta(s) volverán a quedar sin carpeta (no se borran).`
+    : `¿Eliminar la carpeta vacía "${name}"?`;
+  if (!confirm(msg)) return;
+  const cb = ensureCardBuilderState();
+  cb.folders = (cb.folders || []).filter((f) => f !== name);
+  getCards().forEach((c) => {
+    if (String(c.folder || '') === name) c.folder = '';
+  });
+  if (activeFolderFilter === name) activeFolderFilter = '__all__';
+  renderLists();
+  persistState(true);
+  showToast(`Carpeta "${name}" eliminada.`);
+}
+
+function renderFolderBar() {
+  const bar = document.getElementById('cb-folder-bar');
+  if (!bar) return;
+  const cards = getCards();
+  const folders = getFolders();
+  if (activeFolderFilter !== '__all__' && activeFolderFilter !== '__none__' && !folders.includes(activeFolderFilter)) {
+    activeFolderFilter = '__all__';
+  }
+  const countsByFolder = new Map();
+  let uncatCount = 0;
+  cards.forEach((c) => {
+    const f = String(c?.folder || '').trim();
+    if (f) countsByFolder.set(f, (countsByFolder.get(f) || 0) + 1);
+    else uncatCount += 1;
+  });
+
+  bar.innerHTML = '';
+
+  const makePill = (label, key, editableName = null) => {
+    const pill = document.createElement('div');
+    pill.className = 'cb-folder-pill' + (activeFolderFilter === key ? ' active' : '');
+    const textSpan = document.createElement('span');
+    textSpan.textContent = label;
+    pill.appendChild(textSpan);
+    pill.addEventListener('click', () => {
+      activeFolderFilter = key;
+      renderLists();
+    });
+    if (editableName) {
+      const renBtn = document.createElement('button');
+      renBtn.type = 'button';
+      renBtn.className = 'cb-folder-pill-act';
+      renBtn.textContent = '✎';
+      renBtn.title = `Renombrar carpeta "${editableName}"`;
+      renBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        renameCardFolder(editableName);
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'cb-folder-pill-act';
+      delBtn.textContent = '×';
+      delBtn.title = `Eliminar carpeta "${editableName}"`;
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteCardFolder(editableName);
+      });
+      pill.append(renBtn, delBtn);
+    }
+    return pill;
+  };
+
+  bar.appendChild(makePill(`All (${cards.length})`, '__all__'));
+  if (folders.length > 0 && uncatCount > 0) {
+    bar.appendChild(makePill(`Uncategorized (${uncatCount})`, '__none__'));
+  }
+  folders.forEach((f) => {
+    bar.appendChild(makePill(`📁 ${f} (${countsByFolder.get(f) || 0})`, f, f));
+  });
+
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.id = 'cb-new-folder-btn';
+  addBtn.className = 'btn btn-sm';
+  addBtn.style.cssText = 'padding:2px 8px; font-size:11.5px; margin-left:auto;';
+  addBtn.textContent = '+ Folder';
+  addBtn.title = 'Create a folder to organize cards (e.g. Main Deck, Tokens, Sideboard)';
+  addBtn.addEventListener('click', createCardFolder);
+  bar.appendChild(addBtn);
+}
+
+// Board cards matching the folder filter, text filter and the Ready filter (All / Not ready / Ready only).
 function visibleBoardCards() {
   const readySet = getReadyIds();
   const q = (filterInput?.value || '').trim().toLowerCase();
   const mode = readyFilterSel?.value || 'all';
   return getCards().filter((c) => {
+    const cf = String(c?.folder || '').trim();
+    if (activeFolderFilter === '__none__' && cf !== '') return false;
+    if (activeFolderFilter !== '__all__' && activeFolderFilter !== '__none__' && cf !== activeFolderFilter) return false;
     if (q && !cardDisplayName(c).toLowerCase().includes(q)) return false;
     if (mode === 'not_ready') return !readySet.has(c.id);
     if (mode === 'ready') return readySet.has(c.id);
@@ -2384,6 +2564,7 @@ async function renderCardCanvas(card, opts = {}) {
 
 function renderLists() {
   const cards = getCards();
+  renderFolderBar();
   quickEditor?.updateLaunchButtonState();
   const readySet = getReadyIds();
   const filtered = visibleBoardCards();
@@ -2412,6 +2593,7 @@ function renderLists() {
           <div style="font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${card.type_line || ''}</div>
         </div>
         <span style="font-size:11px; color:var(--text-muted);">×${card.count || 1}</span>
+        ${folderSelectHtml(card)}
         <label class="row" style="gap:4px; cursor:pointer; font-size:11px;" data-stop="1">
           <input type="checkbox" class="cb-ready-cb" ${isReady ? 'checked' : ''}>
           <span>Ready</span>
@@ -2419,6 +2601,13 @@ function renderLists() {
         <button type="button" class="btn btn-sm cb-list-dup" title="Duplicate card (independent copy)" style="padding:2px 6px;">⧉</button>
         <button type="button" class="btn btn-sm cb-list-del" title="Remove card from board" style="padding:2px 6px;">✕</button>
       `;
+      row.querySelector('.cb-card-folder-sel')?.addEventListener('change', (e) => {
+        e.stopPropagation();
+        card.folder = e.target.value || '';
+        renderLists();
+        persistState(true);
+      });
+      row.querySelector('.cb-card-folder-sel')?.addEventListener('click', (e) => e.stopPropagation());
       row.querySelector('.cb-ready-cb').addEventListener('change', (e) => {
         e.stopPropagation();
         toggleReady(card.id, e.target.checked);
@@ -2506,7 +2695,15 @@ function renderLists() {
             <span>Ready</span>
           </label>
         </div>
+        ${folderSelectHtml(card)}
       `;
+      item.querySelector('.cb-card-folder-sel')?.addEventListener('change', (e) => {
+        e.stopPropagation();
+        card.folder = e.target.value || '';
+        renderLists();
+        persistState(true);
+      });
+      item.querySelector('.cb-card-folder-sel')?.addEventListener('click', (e) => e.stopPropagation());
       item.querySelector('.cb-grid-rename-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
         renameCardOnBoard(card.id);
@@ -2928,6 +3125,7 @@ async function createBlankCard() {
       project_id: pid,
       name: '',
       export_name: project.name || cardName,
+      folder: activeFolderForNewCard(),
       official_name: '',
       original_name: '',
       mana_cost: '',
@@ -4895,10 +5093,13 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
     // 1. Pre-check collisions BEFORE building expensive canvas frameSpecs so skipped cards cost 0ms.
     let collisionMode = 'overwrite';
     let customNames = {};
+    const folderById = {};
     cards.forEach((c) => {
       const pid = c.project_id || c.id || state.project?.project_id;
       const exp = String(c.export_name || '').trim();
       if (pid && exp) customNames[pid] = exp;
+      const fld = String(c.folder || '').trim();
+      if (pid && fld) folderById[pid] = fld;
     });
     const skippedSet = new Set();
 
@@ -4914,6 +5115,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         export_dpi: dpi,
         collision_mode: 'check',
         custom_names: customNames,
+        folder_by_id: folderById,
       }),
     });
     const checkData = await checkResp.json().catch(() => ({}));
@@ -4922,9 +5124,13 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
       return { cancelled: true };
     }
     const skippedStemById = new Map();
+    const skippedFolderById = new Map();
     if (checkData.status === 'collision') {
       (checkData.collisions || []).forEach((col) => {
-        if (col?.project_id && col?.stem) skippedStemById.set(col.project_id, col.stem);
+        if (col?.project_id && col?.stem) {
+          skippedStemById.set(col.project_id, col.stem);
+          if (col.folder) skippedFolderById.set(col.project_id, col.folder);
+        }
       });
       setGlobalLoading(false);
       const resolution = await promptCardBuilderExportCollision(checkData.collisions || []);
@@ -4936,9 +5142,15 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
 
     const ext = format === 'png' ? '.png' : '.pdf';
     const skippedFilenames = [];
+    const skippedEntries = [];
     skippedSet.forEach((pid) => {
       const stem = skippedStemById.get(pid);
-      if (stem) skippedFilenames.push(`${stem}${ext}`);
+      if (stem) {
+        const filename = `${stem}${ext}`;
+        const folder = skippedFolderById.get(pid) ?? folderById[pid] ?? '';
+        skippedFilenames.push(filename);
+        skippedEntries.push({ filename, folder });
+      }
     });
 
     const cardsToExport = cards.filter((c) => {
@@ -4957,6 +5169,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         skippedIds: [...skippedSet],
         skipExisting: collisionMode === 'skip',
         selectedFilenames: skippedFilenames,
+        selectedEntries: skippedEntries,
       };
     }
 
@@ -5041,6 +5254,7 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
         export_dpi: dpi,
         collision_mode: collisionMode === 'skip' ? 'skip' : collisionMode,
         custom_names: customNames,
+        folder_by_id: folderById,
       }),
     });
     const data = await resp.json().catch(() => ({}));
@@ -5052,16 +5266,31 @@ async function exportCardsBatch(cards, face, format, dpi, singleCard = false) {
     const backsNote = data.back_count ? ` + ${data.back_count} back face(s) to ${data.backs_dir}` : '';
     const skipNote = totalSkipped ? ` (skipped ${totalSkipped} existing)` : '';
     showToast(`Exported ${data.exported_count ?? projectIds.length} card(s) to ${data.dest_dir}${backsNote}${skipNote}`);
-    const exportedFilenames = (data.files || [])
-      .map((fp) => String(fp || '').split(/[/\\]/).pop())
+    const normFrontsDir = String(data.dest_dir || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const exportedEntries = (data.files || [])
+      .map((fp) => {
+        const norm = String(fp || '').replace(/\\/g, '/');
+        const filename = norm.split('/').pop();
+        if (!filename) return null;
+        let folder = '';
+        if (normFrontsDir && norm.toLowerCase().startsWith(normFrontsDir.toLowerCase() + '/')) {
+          const rel = norm.slice(normFrontsDir.length + 1);
+          const slashIdx = rel.lastIndexOf('/');
+          if (slashIdx > 0) folder = rel.slice(0, slashIdx);
+        }
+        return { filename, folder };
+      })
       .filter(Boolean);
+    const exportedFilenames = exportedEntries.map((e) => e.filename);
     const selectedFilenames = [...new Set([...skippedFilenames, ...exportedFilenames])];
+    const selectedEntries = [...skippedEntries, ...exportedEntries];
     return {
       exportedCount: data.exported_count ?? projectIds.length,
       skippedCount: totalSkipped,
       skippedIds: [...skippedSet],
       skipExisting: collisionMode === 'skip',
       selectedFilenames,
+      selectedEntries,
     };
   } finally {
     setGlobalLoading(false);
@@ -5075,7 +5304,7 @@ async function exportBacks(cards, dpi, skipExisting = false) {
   for (const c of cards) {
     const src = cardBackSource(c);
     if (src.kind === 'transform') continue;
-    entries.push({ name: c.export_name || c.name || c.id, source: src.url });
+    entries.push({ name: c.export_name || c.name || c.id, source: src.url, folder: c.folder || '' });
   }
   if (!entries.length) return 0;
   const resp = await fetch('/api/card-builder/export-backs', {
@@ -5534,13 +5763,18 @@ async function addCustomBackFace() {
       throw new Error(data.detail || `Error agregando Cara 2 (${resp.status})`);
     }
     state.project = data.project;
-    card.face_names = [card.name || card.export_name || 'Front', 'Back'];
+    card.faces_ui = card.faces_ui || {};
+    if (card.faces_ui['0'] && !card.faces_ui['1']) {
+      card.faces_ui['1'] = JSON.parse(JSON.stringify(card.faces_ui['0']));
+    }
+    const baseLabel = card.name || card.export_name || 'Front';
+    card.face_names = [baseLabel, baseLabel];
     syncProjectFaceSelect();
     await showProjectFace(1);
     captureActiveFaceEdits();
     renderLists();
     persistState(true);
-    showToast('Cara 2 agregada — ahora puedes personalizar el back de esta carta.');
+    showToast('Cara 2 creada duplicando la Cara 1 — ya puedes editarla de forma independiente.');
   } catch (err) {
     showToast(err.message || 'Error agregando Cara 2');
   } finally {
@@ -5565,6 +5799,7 @@ async function showProjectFace(faceIndex) {
       project_id: state.project.project_id,
       name: state.project.name || face.face_ref || 'Untitled',
       set: state.project.set || 'mtg',
+      folder: activeFolderForNewCard(),
       count: 1,
     };
     getCards().push(card);
@@ -5696,6 +5931,7 @@ async function importFromScryfall() {
       project_id: project.project_id,
       name: project.name || project.faces?.[0]?.face_ref || 'Untitled',
       set: project.set || 'mtg',
+      folder: activeFolderForNewCard(),
       art_crop_url: project.faces?.[0]?.art_layer?.url || '',
       count: 1,
     };
@@ -6262,6 +6498,7 @@ function bindProjectPanels() {
           ...target,
           id: project.project_id,
           project_id: project.project_id,
+          folder: activeFolderForNewCard(),
           art_crop_url: project.faces?.[0]?.art_layer?.url || target.art_crop_url || target.art_crop || '',
           count: count || 1,
         };
@@ -6270,6 +6507,8 @@ function bindProjectPanels() {
       }
     } catch {}
     if (count) target.count = count;
+    const actF = activeFolderForNewCard();
+    if (actF) target.folder = actF;
     getCards().push(target);
     return [target];
   }
@@ -6479,6 +6718,7 @@ function bindProjectPanels() {
             oracle_text: tl.oracle_text?.text || '',
             flavor_text: tl.flavor_text?.text || '',
             artist: col.artist || '',
+            folder: activeFolderForNewCard(),
             art_crop_url: face0.art_layer?.url || '',
             count: entry.count || 1,
           };
@@ -6550,6 +6790,7 @@ function bindProjectPanels() {
           count: 1,
           art_crop_url: relPath,
           custom_art_data: '',
+          folder: activeFolderForNewCard(),
           art_over_top: false,
           hide_card_text: true,
           _auto_pt_unhide: false,
@@ -6844,12 +7085,14 @@ function bindProjectPanels() {
 
   document.getElementById('cb-ready-select-all-btn')?.addEventListener('click', () => {
     const cb = ensureCardBuilderState();
-    const allIds = getCards().map((c) => c.id).filter(Boolean);
-    if (!allIds.length) return;
-    cb.ready_ids = [...new Set(allIds)];
+    const targetCards = activeFolderFilter === '__all__' ? getCards() : visibleBoardCards();
+    const addIds = targetCards.map((c) => c.id).filter(Boolean);
+    if (!addIds.length) return;
+    cb.ready_ids = [...new Set([...(cb.ready_ids || []), ...addIds])];
     renderLists();
     persistState(true);
-    showToast(`${cb.ready_ids.length} carta(s) agregada(s) a Ready to Export.`);
+    const scopeLabel = activeFolderFilter === '__all__' ? '' : (activeFolderFilter === '__none__' ? ' (Uncategorized)' : ` (${activeFolderFilter})`);
+    showToast(`${addIds.length} carta(s)${scopeLabel} agregada(s) a Ready to Export.`);
   });
 
   document.getElementById('cb-ready-clear-all-btn')?.addEventListener('click', () => {
@@ -6900,7 +7143,38 @@ function bindProjectPanels() {
     const res = await runReadyExportAndBacks('pdf', dpi);
     if (!res) return;
 
-    const selectedSet = new Set((res.batchRes?.selectedFilenames || []).map((f) => String(f).toLowerCase()));
+    const entries = Array.isArray(res.batchRes?.selectedEntries) && res.batchRes.selectedEntries.length
+      ? res.batchRes.selectedEntries
+      : (res.batchRes?.selectedFilenames || []).map((filename) => ({ filename, folder: '' }));
+
+    // Pick the folder containing the most selected cards as Deck Generator's source_folder,
+    // and attach any selected cards from other folders via extra_cards so every card shows up.
+    const countsByFolder = new Map();
+    entries.forEach((e) => {
+      const f = String(e.folder || '').trim();
+      countsByFolder.set(f, (countsByFolder.get(f) || 0) + 1);
+    });
+    let primaryFolder = '';
+    let bestCount = -1;
+    countsByFolder.forEach((cnt, f) => {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        primaryFolder = f;
+      }
+    });
+    const targetSourceFolder = primaryFolder ? `cards/fronts/${primaryFolder}` : 'cards/fronts';
+    const selectedInPrimary = new Set(
+      entries
+        .filter((e) => String(e.folder || '').trim() === primaryFolder)
+        .map((e) => String(e.filename || '').toLowerCase())
+    );
+    const extraPaths = entries
+      .filter((e) => String(e.folder || '').trim() !== primaryFolder && e.filename)
+      .map((e) => {
+        const f = String(e.folder || '').trim();
+        return f ? `cards/fronts/${f}/${e.filename}` : `cards/fronts/${e.filename}`;
+      });
+
     setGlobalLoading(true, 'Configurando sheet en Deck Generator...');
     try {
       const scResp = await fetch('/api/deck/sheet-cards', {
@@ -6908,21 +7182,21 @@ function bindProjectPanels() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           root_dir: rootDir,
-          source_folder: 'cards/fronts',
+          source_folder: targetSourceFolder,
           excluded_cards: [],
           extra_cards: [],
         }),
       });
       const scData = scResp.ok ? await scResp.json() : { folder_cards: [] };
       const allFolderFiles = (scData.folder_cards || []).map((c) => c.key).filter(Boolean);
-      const excluded = selectedSet.size
-        ? allFolderFiles.filter((fname) => !selectedSet.has(String(fname).toLowerCase()))
+      const excluded = selectedInPrimary.size
+        ? allFolderFiles.filter((fname) => !selectedInPrimary.has(String(fname).toLowerCase()))
         : [];
 
       workspaceState.deck_generator = workspaceState.deck_generator || {};
-      workspaceState.deck_generator.source_folder = 'cards/fronts';
+      workspaceState.deck_generator.source_folder = targetSourceFolder;
       workspaceState.deck_generator.excluded_cards = excluded;
-      workspaceState.deck_generator.extra_cards = [];
+      workspaceState.deck_generator.extra_cards = extraPaths;
       await persistState(false);
       window.location.href = '/deck-generator';
     } catch (err) {

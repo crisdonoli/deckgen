@@ -276,6 +276,7 @@ def default_project_state(root_dir: str, project_name: Optional[str] = None) -> 
         "updated_at": now,
         "card_builder": {
             "cards": [],
+            "folders": [],
             "ready_ids": [],
             "active_card_id": None,
             "global_frame_style": DEFAULT_FRAME_PROFILE,
@@ -341,6 +342,15 @@ def normalize_loaded_state(raw: Dict[str, Any], fallback_root: Optional[str] = N
             base["card_builder"]["cards"] = cb["cards"]
         elif isinstance(raw.get("cards"), list):
             base["card_builder"]["cards"] = raw["cards"]
+        if isinstance(cb.get("folders"), list):
+            seen_f = set()
+            clean_folders = []
+            for fn in cb["folders"]:
+                s = str(fn or "").strip()
+                if s and s.lower() not in seen_f:
+                    seen_f.add(s.lower())
+                    clean_folders.append(s)
+            base["card_builder"]["folders"] = clean_folders
         if isinstance(cb.get("ready_ids"), list):
             base["card_builder"]["ready_ids"] = cb["ready_ids"]
         base["card_builder"]["active_card_id"] = cb.get("active_card_id")

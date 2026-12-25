@@ -584,13 +584,13 @@ export function buildLayoutFromProjectFace(face) {
   const defColor = defaultTextColorForFace(face);
   const tl = face?.text_layers || {};
   const ab = face?.art_layer?.bounds || { x: 115, y: 237, w: 1271, h: 930 };
-  const tb = tl.title?.bounds || { x: 125, y: 110, w: 980, size: 74 };
-  const mb = tl.mana_cost?.bounds || { x: 0, y: 118, width: 1394, size: 74 };
-  const tyb = tl.type_line?.bounds || { x: 128, y: 1189, w: 1100, size: 64 };
+  const tb = tl.title?.bounds || { x: 125, y: 108, w: 980, size: 74 };
+  const mb = tl.mana_cost?.bounds || { x: 0, y: 124, width: 1391, size: 74 };
+  const tyb = tl.type_line?.bounds || { x: 125, y: 1198, w: 1100, h: 108, size: 64 };
   const rb = tl.oracle_text?.bounds || tl.flavor_text?.bounds || { x: 129, y: 1324, w: 1242, h: 604, size: 62 };
-  const pb = tl.pt?.bounds || { x: 1189, y: 1894, w: 205, h: 78, size: 74 };
+  const pb = tl.pt?.bounds || { x: 1203, y: 1894, w: 205, h: 78, size: 74 };
   const cb = tl.collector_info?.bounds || { x: 94, y: 2044 };
-  const sb = face?.set_symbol_bounds || { x: 1384, y: 1241, width: 120, height: 80 };
+  const sb = face?.set_symbol_bounds || { x: 1390, y: 1250, width: 180, height: 86 };
 
   const titleSize = Math.min(Number(tb.size || tb.font_size || 72), 74);
   const titleH = Number(tb.h || tb.height || 114);
