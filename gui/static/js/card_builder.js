@@ -3458,7 +3458,22 @@ function renderSetSymbolPickerGrid(activeSet, rarity = 'common', filterText = ''
   });
 }
 
+function updatePreviewDpiBadge(card) {
+  const badge = document.getElementById('cb-preview-dpi-badge');
+  if (!badge) return;
+  const dpi = Number(card?.art_dpi) || 0;
+  if (dpi > 0) {
+    const src = card?.art_source_name ? ` · ${card.art_source_name}` : '';
+    badge.textContent = `${dpi} DPI${src}`;
+    badge.style.display = 'inline-block';
+  } else {
+    badge.textContent = '';
+    badge.style.display = 'none';
+  }
+}
+
 function populateDetailControls(card) {
+  updatePreviewDpiBadge(card);
   document.getElementById('cb-detail-ready-check').checked = getReadyIds().has(card.id);
   if (card.original_name === undefined) card.original_name = card.official_name || card.name || '';
   document.getElementById('cb-field-name').value = card.name || '';
@@ -5376,13 +5391,26 @@ function bindChangeArtModal() {
   artworkActions.change = () => {
     const card = getActiveCard();
     if (!card) return;
-    const defaultQ = (card.official_name || card.original_name || card.name || '').trim();
+    const activeFace = currentProjectFace();
+    const faceName = (activeFace?.printed_name || activeFace?.name || activeFace?.face_name || '').trim();
+    const fallbackName = (card.official_name || card.original_name || card.name || '').trim();
+    const rawDefaultQ = faceName || fallbackName;
+    const defaultQ = rawDefaultQ.includes(' // ')
+      ? (rawDefaultQ.split(' // ')[Number(state.faceIndex) || 0] || rawDefaultQ.split(' // ')[0]).trim()
+      : rawDefaultQ;
     document.getElementById('cb-ca-json-q').value = defaultQ;
     document.getElementById('cb-ca-sf-q').value = defaultQ;
     const mpcQ = document.getElementById('cb-ca-mpc-q');
     const wmQ = document.getElementById('cb-ca-wm-q');
     if (mpcQ) mpcQ.value = defaultQ;
     if (wmQ) wmQ.value = defaultQ;
+    // Clear cached grids so switching faces always fetches results for the selected face
+    ['cb-ca-mpc-grid', 'cb-ca-sf-grid', 'cb-ca-wm-grid'].forEach((gid) => {
+      const g = document.getElementById(gid);
+      if (g) g.innerHTML = '';
+    });
+    const mpcPager = document.getElementById('cb-ca-mpc-pager');
+    if (mpcPager) mpcPager.style.display = 'none';
     updatePinterestLink(defaultQ);
     modal.classList.add('open');
     searchLocalJsonArt();
@@ -5524,6 +5552,8 @@ function bindChangeArtModal() {
     if (!card || !card.hide_card_text) return;
     pushUndoState(card);
     card.hide_card_text = false;
+    card.art_dpi = 0;
+    card.art_source_name = '';
     delete card._auto_pt_unhide;
     const L = ensureCardLayout(card);
     L.art = { ...DEFAULT_LAYOUT.art };
@@ -5582,6 +5612,10 @@ function bindChangeArtModal() {
           const mode = document.querySelector('input[name="cb-ca-mpc-mode"]:checked')?.value || 'crop';
           if (mode === 'full_card') {
             const card = getActiveCard();
+            if (card) {
+              card.art_dpi = Number(it.dpi) || 0;
+              card.art_source_name = it.source || 'MPCFill';
+            }
             const fullUrl = `/api/art/proxy?url=${encodeURIComponent(it.image_url)}&trim_bleed=1`;
             applyFullCardOverlay(card, fullUrl, 'Full MPCFill card applied — toggle vector layers in Layer Manager anytime');
           } else {
@@ -6475,6 +6509,178 @@ function bindProjectPanels() {
       if (btn) btn.disabled = false;
     }
   });
+
+  function pickBestMpcFillCard(results) {
+    if (!Array.isArray(results) || !results.length) return null;
+    const with1200 = results.find((it) => Number(it.dpi) === 1200);
+    if (with1200) return with1200;
+    return [...results].sort((a, b) => (Number(b.dpi) || 0) - (Number(a.dpi) || 0))[0];
+  }
+
+  (function setupMpcFillBatchModal() {
+    const batchBtn = document.getElementById('cb-apply-mpcfill-batch-btn');
+    const modal = document.getElementById('cb-mpcfill-batch-modal');
+    if (!batchBtn || !modal) return;
+    const closeBtn = document.getElementById('cb-mpc-batch-close');
+    const cancelBtn = document.getElementById('cb-mpc-batch-cancel');
+    const startBtn = document.getElementById('cb-mpc-batch-start');
+    const skipCheck = document.getElementById('cb-mpc-batch-skip-existing');
+    const progWrap = document.getElementById('cb-mpc-batch-progress-wrap');
+    const progText = document.getElementById('cb-mpc-batch-progress-text');
+    const progBar = document.getElementById('cb-mpc-batch-progress-bar');
+
+    let cancelled = false;
+    let running = false;
+
+    const closeModal = () => {
+      if (running) {
+        cancelled = true;
+        return;
+      }
+      modal.classList.remove('open');
+    };
+
+    closeBtn?.addEventListener('click', closeModal);
+    cancelBtn?.addEventListener('click', closeModal);
+
+    batchBtn.addEventListener('click', () => {
+      const allCards = getCards();
+      if (!allCards.length) {
+        showToast('No hay cartas cargadas.', 'info');
+        return;
+      }
+      const readySet = getReadyIds();
+      const readyCount = allCards.filter((c) => readySet.has(c.id)).length;
+      const notReadyCount = allCards.length - readyCount;
+      document.getElementById('cb-mpc-batch-count-ready').textContent = String(readyCount);
+      document.getElementById('cb-mpc-batch-count-not-ready').textContent = String(notReadyCount);
+      document.getElementById('cb-mpc-batch-count-all').textContent = String(allCards.length);
+      const preferredScope = readyCount > 0 ? 'ready' : 'all';
+      const radio = modal.querySelector(`input[name="cb-mpc-batch-scope"][value="${preferredScope}"]`);
+      if (radio) radio.checked = true;
+      if (progWrap) progWrap.style.display = 'none';
+      if (progBar) progBar.style.width = '0%';
+      startBtn.disabled = false;
+      startBtn.textContent = 'Asignar cartas';
+      cancelled = false;
+      modal.classList.add('open');
+    });
+
+    startBtn?.addEventListener('click', async () => {
+      if (running) return;
+      const scope = modal.querySelector('input[name="cb-mpc-batch-scope"]:checked')?.value || 'all';
+      const skipExisting = Boolean(skipCheck?.checked);
+      const readySet = getReadyIds();
+      let targets = getCards();
+      if (scope === 'ready') targets = targets.filter((c) => readySet.has(c.id));
+      else if (scope === 'not_ready') targets = targets.filter((c) => !readySet.has(c.id));
+      if (skipExisting) targets = targets.filter((c) => !c.hide_card_text);
+
+      if (!targets.length) {
+        showToast('No hay cartas que coincidan con la selección.', 'info');
+        return;
+      }
+
+      running = true;
+      cancelled = false;
+      startBtn.disabled = true;
+      startBtn.textContent = 'Procesando...';
+      if (cancelBtn) cancelBtn.textContent = 'Detener';
+      if (progWrap) progWrap.style.display = 'flex';
+
+      let matched = 0;
+      let missed = 0;
+      const cache = new Map();
+
+      try {
+        for (let i = 0; i < targets.length; i += 1) {
+          if (cancelled) break;
+          const card = targets[i];
+          const rawName = String(card.name || '').trim();
+          const query = rawName.includes(' // ') ? rawName.split(' // ')[0].trim() : rawName;
+          if (progText) progText.textContent = `Procesando ${i + 1} / ${targets.length}: ${query || rawName}`;
+          if (progBar) progBar.style.width = `${Math.round(((i + 1) / targets.length) * 100)}%`;
+
+          if (!query) {
+            missed += 1;
+            continue;
+          }
+
+          let best = cache.get(query.toLowerCase());
+          if (best === undefined) {
+            try {
+              const resp = await fetch(`/api/art/mpcfill?q=${encodeURIComponent(query)}&page=1&page_size=60`);
+              if (resp.ok) {
+                const data = await resp.json();
+                best = pickBestMpcFillCard(data.results) || null;
+              } else {
+                best = null;
+              }
+            } catch {
+              best = null;
+            }
+            cache.set(query.toLowerCase(), best);
+          }
+
+          if (best && best.image_url) {
+            const fullUrl = `/api/art/proxy?url=${encodeURIComponent(best.image_url)}&trim_bleed=1`;
+            card.custom_art_data = '';
+            card.art_crop_url = fullUrl;
+            card.art_source_url = best.image_url;
+            card.art_dpi = Number(best.dpi) || 0;
+            card.art_source_name = best.source || 'MPCFill';
+            const L = ensureCardLayout(card);
+            L.art = { x: 0, y: 0, w: 750, h: 1050, scale: 1.0, offset_x: 0, offset_y: 0 };
+            card.art_over_top = false;
+            card.hide_card_text = true;
+            card._auto_pt_unhide = false;
+            card._manual_pt_show = false;
+            card.hidden_layers = {
+              ...(card.hidden_layers || {}),
+              background: true,
+              pinlines: true,
+              title_box: true,
+              type_box: true,
+              textbox: true,
+              name_box: true,
+              nickname_box: true,
+              crown: true,
+              border: true,
+              pt_box: true,
+            };
+            Object.keys(card.duplicated_layers || {}).forEach((dk) => {
+              card.hidden_layers[dk] = true;
+            });
+            delete card.hidden_layers.art;
+            card.faces_ui = card.faces_ui || {};
+            card.faces_ui['0'] = faceEditsSnapshot(card, null);
+            matched += 1;
+          } else {
+            missed += 1;
+          }
+        }
+
+        const activeCard = getActiveCard();
+        if (activeCard) {
+          populateDetailControls(activeCard);
+          renderCardCanvas(activeCard);
+        }
+        renderLists();
+        persistState(true);
+        const statusMsg = cancelled
+          ? `MPCFill detenido: ${matched} asignadas, ${missed} sin resultados.`
+          : `MPCFill listo: ${matched} carta(s) asignadas, ${missed} sin resultados.`;
+        showToast(statusMsg, matched > 0 ? 'success' : 'info');
+        modal.classList.remove('open');
+      } finally {
+        running = false;
+        cancelled = false;
+        startBtn.disabled = false;
+        startBtn.textContent = 'Asignar cartas';
+        if (cancelBtn) cancelBtn.textContent = 'Cancelar';
+      }
+    });
+  })();
 
   // A /search response holds results / cards array from Scryfall search.
   async function addSearchedCards(data, count) {

@@ -207,6 +207,7 @@
               <input type="file" id="cb-default-back-input" accept=".png,.jpg,.jpeg,.webp" hidden>
               <button type="button" id="cb-select-all-btn" class="btn btn-sm"><i data-ico="check-square"></i> Select All</button>
               <button type="button" id="cb-apply-hd-not-ready-btn" class="btn btn-sm" title="Apply HD JSON art to all Not Ready cards (leaves cards without a match empty)"><i data-ico="book"></i> HD JSON (Not Ready)</button>
+              <button type="button" id="cb-apply-mpcfill-batch-btn" class="btn btn-sm" title="Assign full-card MPCFill art (prefers 1200 DPI, else highest available) to selected or all cards"><i data-ico="image"></i> MPCFill Full Card</button>
               <select id="cb-ready-filter" class="select" style="width:auto;" title="Show cards by Ready status">
                 <option value="all">All cards</option>
                 <option value="not_ready">Not ready</option>
@@ -629,7 +630,8 @@
           <div class="cb-workspace-main" id="cb-workspace-main">
             <div class="cb-stage-viewport" id="cb-stage-viewport">
               <div class="cb-stage-row">
-                <div class="cb-ruler-canvas-slot">
+                <div class="cb-ruler-canvas-slot" style="position:relative;">
+                  <div id="cb-preview-dpi-badge" style="display:none; position:absolute; top:10px; right:10px; z-index:20; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(15,23,42,0.85); color:#f8fafc; border:1px solid rgba(148,163,184,0.35); backdrop-filter:blur(4px); pointer-events:none;"></div>
                   <div id="cb-legacy-wrap" class="cb-canvas-wrap">
                     <canvas id="card-canvas" width="750" height="1050"></canvas>
                   </div>
@@ -1081,6 +1083,49 @@
           <button type="button" id="cb-exp-col-overwrite" class="btn btn-sm" style="border-color:var(--danger); color:var(--danger);">Overwrite</button>
           <button type="button" id="cb-exp-col-rename" class="btn btn-sm">Rename &amp; Save</button>
           <button type="button" id="cb-exp-col-autotag" class="btn btn-sm btn-primary">Auto-tag / Counter</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MPCFill Batch Full-Card Modal -->
+  <div id="cb-mpcfill-batch-modal" class="modal-overlay">
+    <div class="modal-content" style="width: 460px; max-width: 95vw;">
+      <div class="modal-header">
+        <span>MPCFill Full Card (Lote)</span>
+        <button type="button" class="modal-close" id="cb-mpc-batch-close">&times;</button>
+      </div>
+      <div class="modal-body" style="display:flex; flex-direction:column; gap:12px;">
+        <p style="margin:0; font-size:12.5px; color:var(--text-muted);">
+          Asigna cartas completas desde <strong>MPCFill</strong>. Si existe una versión de <strong>1200 DPI</strong>, elige esa; si no, selecciona la de mayor resolución disponible.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:6px; font-size:13px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="radio" name="cb-mpc-batch-scope" value="ready" checked>
+            <span>Seleccionadas / Ready (<strong id="cb-mpc-batch-count-ready">0</strong>)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="radio" name="cb-mpc-batch-scope" value="not_ready">
+            <span>No listas / Not Ready (<strong id="cb-mpc-batch-count-not-ready">0</strong>)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="radio" name="cb-mpc-batch-scope" value="all">
+            <span>Todas las cartas cargadas (<strong id="cb-mpc-batch-count-all">0</strong>)</span>
+          </label>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; cursor:pointer;">
+          <input type="checkbox" id="cb-mpc-batch-skip-existing">
+          <span>Omitir cartas que ya tengan modo carta completa</span>
+        </label>
+        <div id="cb-mpc-batch-progress-wrap" style="display:none; flex-direction:column; gap:4px;">
+          <div id="cb-mpc-batch-progress-text" style="font-size:12px; color:var(--text-muted);">Preparando...</div>
+          <div style="width:100%; height:6px; background:var(--border); border-radius:999px; overflow:hidden;">
+            <div id="cb-mpc-batch-progress-bar" style="width:0%; height:100%; background:var(--accent); transition:width 0.15s;"></div>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end; gap:8px; margin-top:4px;">
+          <button type="button" id="cb-mpc-batch-cancel" class="btn btn-sm">Cancelar</button>
+          <button type="button" id="cb-mpc-batch-start" class="btn btn-sm btn-primary">Asignar cartas</button>
         </div>
       </div>
     </div>
