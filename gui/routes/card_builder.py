@@ -1382,7 +1382,11 @@ async def api_cb_export_backs(payload: Dict[str, Any] = Body(...)):
                     continue
                 if isinstance(resolved, str) and urllib.parse.urlsplit(resolved).scheme in ("http", "https"):
                     resolved = httpx.get(resolved, timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT}).content
-                pdf_bytes = image_to_standard_pdf_bytes(resolved, dpi=dpi)
+                if isinstance(resolved, str) and resolved.lower().endswith(".pdf") and os.path.isfile(resolved):
+                    with open(resolved, "rb") as rf:
+                        pdf_bytes = rf.read()
+                else:
+                    pdf_bytes = image_to_standard_pdf_bytes(resolved, dpi=dpi)
                 if cache_key and not cache_key.startswith("data:"):
                     pdf_cache[cache_key] = pdf_bytes
             with open(dest, "wb") as f:

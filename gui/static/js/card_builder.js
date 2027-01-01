@@ -440,7 +440,14 @@ function isTransformCard(card) {
 }
 
 function defaultBackUrl() {
-  return ensureCardBuilderState().default_back || '/assets/default-back.png';
+  return ensureCardBuilderState().default_back || '/assets/backs/cards/fronts/1.pdf';
+}
+
+function backPreviewImgSrc(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  const m = s.match(/^\/assets\/backs\/cards\/fronts\/([^/?#]+\.pdf)$/i);
+  if (m) return `/api/deck/builtin-back-thumb/${encodeURIComponent(m[1])}`;
+  return toSameOriginUrl(s);
 }
 
 function cardBackSource(card) {
@@ -456,7 +463,7 @@ function cardBackSource(card) {
 }
 
 function boardThumbSrc(card) {
-  if (boardFaceMode === 'back') return toSameOriginUrl(cardBackSource(card).url);
+  if (boardFaceMode === 'back') return backPreviewImgSrc(cardBackSource(card).url);
   if (isTransformCard(card)) {
     const face0 = card?.faces_ui?.['0'];
     const f0Url = face0?.custom_art_data || face0?.art_crop_url || '';
@@ -7141,7 +7148,69 @@ function bindProjectPanels() {
   });
   const defaultBackBtn = document.getElementById('cb-default-back-btn');
   const defaultBackInput = document.getElementById('cb-default-back-input');
-  defaultBackBtn?.addEventListener('click', () => defaultBackInput?.click());
+  defaultBackBtn?.addEventListener('click', async () => {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay open';
+    overlay.innerHTML = `
+      <div class="modal-content" style="width:520px; max-width:94vw; padding:14px; display:flex; flex-direction:column; gap:10px;">
+        <div class="row-between">
+          <strong>Default Back (assets/backs)</strong>
+          <button type="button" class="btn btn-sm" data-act="close">✕</button>
+        </div>
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-primary" data-act="upload">Upload Custom Back from PC</button>
+          <button type="button" class="btn btn-sm" data-act="reset">Reset to Back #1</button>
+        </div>
+        <div data-el="grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(105px, 1fr)); max-height:360px; overflow-y:auto;">
+          <div style="font-size:12px; color:var(--text-muted); grid-column:1/-1;">Loading built-in backs...</div>
+        </div>
+      </div>
+    `;
+    const close = () => overlay.remove();
+    overlay.querySelector('[data-act="close"]').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    overlay.querySelector('[data-act="upload"]').addEventListener('click', () => {
+      close();
+      defaultBackInput?.click();
+    });
+    overlay.querySelector('[data-act="reset"]').addEventListener('click', async () => {
+      ensureCardBuilderState().default_back = '/assets/backs/cards/fronts/1.pdf';
+      await persistState(false);
+      renderLists();
+      close();
+      showToast('Default back set to Back #1 (assets/backs/cards/fronts/1.pdf)');
+    });
+    document.body.appendChild(overlay);
+    try {
+      const resp = await fetch('/api/deck/builtin-backs');
+      const data = await resp.json();
+      const grid = overlay.querySelector('[data-el="grid"]');
+      const backs = Array.isArray(data.backs) ? data.backs : [];
+      const cur = defaultBackUrl();
+      grid.innerHTML = '';
+      backs.forEach((b) => {
+        const isSel = cur === b.url;
+        const tile = document.createElement('div');
+        tile.className = 'art-result-card';
+        tile.style.cssText = `cursor:pointer; ${isSel ? 'border-color:var(--accent); box-shadow:0 0 0 2px rgba(37,99,235,0.28);' : ''}`;
+        tile.innerHTML = `
+          <img src="${b.thumb_url || b.url}" loading="lazy" alt="${b.name}" style="width:100%; aspect-ratio:5/7; object-fit:cover; border-radius:4px; background:#111;">
+          <div style="font-size:11px; font-weight:600; text-align:center;">Back #${b.name}${b.is_default ? ' (Default)' : ''}</div>
+        `;
+        tile.addEventListener('click', async () => {
+          ensureCardBuilderState().default_back = b.url;
+          await persistState(false);
+          renderLists();
+          close();
+          showToast(`Default back changed to Back #${b.name}`);
+        });
+        grid.appendChild(tile);
+      });
+    } catch {
+      const grid = overlay.querySelector('[data-el="grid"]');
+      if (grid) grid.innerHTML = '<div style="font-size:12px; color:var(--danger); grid-column:1/-1;">Error loading built-in backs.</div>';
+    }
+  });
   defaultBackInput?.addEventListener('change', async () => {
     const file = defaultBackInput.files?.[0];
     if (!file) return;

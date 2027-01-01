@@ -150,15 +150,20 @@ Projects saved with the older `Templates/<style>` layout are **not** migrated; r
 ## Key Features
 
 - **Landing & Workspace Root**:
-  - `Create Project` / `Load Project` linked to a Root Directory with `state.json` persistence.
+  - `Create Project` / `Load Project` linked to a Root Directory with split multi-file `state/` persistence (`project.json`, `cards.json`, `cards_art.json`, `cards_layout.json`) and automatic legacy `state.json` migration.
   - **Saved Projects** list tracking last-updated timestamps (only the active project is loaded into memory) + `Clear Project`.
 - **Card Builder**:
-  - Import MTGO `.txt` decklists (with live progress bar), single `.png` files, `.png` folders, or search by name (`gui/data/unified_art.json` + extra `gui/data/*.json` via inverted-token & fuzzy search, with rate-limited Scryfall fallback and `/api/art/proxy`).
-  - `Loaded Cards` vs. `Ready to Export` workflow with `Select All`, per-card single-export collision check, and batch export progress bar.
+  - Import MTGO `.txt` decklists (with live progress bar), single/bulk `.png` full-card files, blank cards, or search full Scryfall API (including tokens, emblems, extras, variations, and direct Scryfall URLs) plus local HD JSONs and **paginated MPCFill** art search.
+  - **Folders** (`Main Deck`, `Tokens`, `Sideboard`, etc.) that organize cards in the UI and export into matching `cards/fronts/<Folder>/` and `cards/backs/<Folder>/` subdirectories (100% backward-compatible with uncategorized projects).
+  - Independent **File / Export Name** vs. printed **Card Title** (ideal for multiple tokens sharing the same title), **`+ Cara 2`** to duplicate Face 1 into a customizable Back Face on any single-faced card, and **self-healing Scryfall asset cache** for portable projects.
+  - `Loaded Cards` vs. `Ready to Export` workflow with **`All` / `Clear`**, **Skip Existing** export collision handling, **`Send to Deck Generator →`** direct handoff, and **Quick Edit** batch mode (with automatic border hiding on Extended frames).
   - Interactive preview (click/drag/resize/wheel), **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`), independent per-element text colors, automatic parenthesized **Original Name**, **Art Over Title / Frame (Pop-Out)**, duplicable translucent **Background Boxes**, **Template Crop Masks**, independent **Layer Manager** with drag & drop indicator, and **Frame Components** hover previews.
+- **AI Art Generator (`/ai-art`)**:
+  - Generate custom proxy art with the Gemini API (locally DPAPI-encrypted API key), 16 MTG edition art style presets with visual previews, custom prompts, global & per-card reference photos, Scryfall/Card Builder import, and automatic frame-fitting into `generated_art/`.
 - **Deck Generator**:
-  - Unified Office Ribbon toolbar with **Fronts Folder**, **Set Back (PDF/PNG)** (auto-converts PNG/JPG to PDF), paper/cut-mark settings, **Dual Preview** (`Both`, `Only Fronts`, `Only Backs`), and individual card scaling.
-  - Click any **Front** card to open the **Custom Back** modal (shows project card thumbnails + upload from computer for flip/DFC cards) and update **Backs** immediately.
+  - Collapsible left **accordion sidebar** (`Cards & Source`, `Paper & Layout`, `Bleed & Gap`, `Cut Marks`, `Back Calibration`, `Individual Card Scale`), editable custom paper sizes (`W × H mm` + named presets), and **Bleed & Gap** visibility/color toggles.
+  - **Millimeter scale rulers**, sheet boundary & margin centering guides, mirrored Front-right reference line on Backs, **shared Front/Back page slider**, and edge-extending **guillotine cut marks**.
+  - **Built-in Backs selector** (`assets/backs/cards/fronts/*.pdf`, defaulting to `1.pdf`), per-slot custom backs, **Sheet Cards** manager (exclude/restore/add extra cards with automatic grid reflow), and low-RAM parallel **Both (Fronts & Backs)** + interleaved duplex PDF export.
 - **Tutorial**: Built-in interactive User Guide tab covering the full workflow.
 
 ## Project Structure

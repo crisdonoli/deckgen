@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from config import DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, RENDER_CACHE_DIR
+from config import BACKS_DIR, DPI, PAPER_SIZES, PREVIEW_CACHE_DIR, RENDER_CACHE_DIR, list_builtin_backs
 from core.pdf_build import IMAGE_EXTS, build_pdf, image_to_standard_pdf
 from core.sheets import resolve_paper_dimensions
 from core.workspace import check_dir_collision, ensure_workspace_subdirs, load_project_from_dir, resolve_collision_target, resolve_project_path, to_project_rel_path
@@ -368,48 +368,67 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
                 None,
                 lambda: build_deck_sheets(
                     face="fronts",
-                    progress_cb=_make_ranged_progress(4, 44, "[Fronts] "),
+                    progress_cb=_make_ranged_progress(4, 42, "[Fronts] "),
                     shared_render_cache=shared_cache,
                     **common_kwargs,
                 ),
             )
-            back_sheets, back_meta = await loop.run_in_executor(
-                None,
-                lambda: build_deck_sheets(
-                    face="backs",
-                    progress_cb=_make_ranged_progress(46, 85, "[Backs] "),
-                    shared_render_cache=shared_cache,
-                    **common_kwargs,
-                ),
-            )
-            shared_cache.clear()
-            _PROGRESS_STATE.update({"percent": 88, "message": f"Guardando PDF de Fronts ({len(front_sheets)} hoja(s))...", "done": False})
+            front_page_count = len(front_sheets)
+            _PROGRESS_STATE.update({"percent": 45, "message": f"Guardando PDF de Fronts ({front_page_count} hoja(s))...", "done": False})
             fronts_name = f"deckgen_fronts_{paper_slug}.pdf"
             fronts_pdf_path = await loop.run_in_executor(
                 None, lambda: build_pdf(front_sheets, dest_dir, filename=fronts_name, dpi=export_dpi)
             )
             pdf_paths.append(fronts_pdf_path)
+            # Free front sheet images before rendering backs to avoid MemoryError at high DPI
+            front_sheets.clear()
+            del front_sheets
 
-            _PROGRESS_STATE.update({"percent": 94, "message": f"Guardando PDF de Backs ({len(back_sheets)} hoja(s))...", "done": False})
+            back_sheets, back_meta = await loop.run_in_executor(
+                None,
+                lambda: build_deck_sheets(
+                    face="backs",
+                    progress_cb=_make_ranged_progress(48, 86, "[Backs] "),
+                    shared_render_cache=shared_cache,
+                    **common_kwargs,
+                ),
+            )
+            shared_cache.clear()
+            back_page_count = len(back_sheets)
+            _PROGRESS_STATE.update({"percent": 90, "message": f"Guardando PDF de Backs ({back_page_count} hoja(s))...", "done": False})
             backs_name = f"deckgen_backs_{paper_slug}.pdf"
             backs_pdf_path = await loop.run_in_executor(
                 None, lambda: build_pdf(back_sheets, dest_dir, filename=backs_name, dpi=export_dpi)
             )
             pdf_paths.append(backs_pdf_path)
+            back_sheets.clear()
+            del back_sheets
 
             if combined_duplex:
-                _PROGRESS_STATE.update({"percent": 97, "message": "Guardando PDF dúplex intercalado (Front/Back)...", "done": False})
-                interleaved = []
-                max_len = max(len(front_sheets), len(back_sheets))
-                for idx in range(max_len):
-                    if idx < len(front_sheets):
-                        interleaved.append(front_sheets[idx])
-                    if idx < len(back_sheets):
-                        interleaved.append(back_sheets[idx])
+                _PROGRESS_STATE.update({"percent": 95, "message": "Guardando PDF dúplex intercalado (Front/Back)...", "done": False})
                 duplex_name = f"deckgen_duplex_{paper_slug}.pdf"
-                duplex_pdf_path = await loop.run_in_executor(
-                    None, lambda: build_pdf(interleaved, dest_dir, filename=duplex_name, dpi=export_dpi)
-                )
+                duplex_out = os.path.join(dest_dir, duplex_name)
+
+                def _interleave_pdfs():
+                    import fitz
+                    f_doc = fitz.open(fronts_pdf_path)
+                    b_doc = fitz.open(backs_pdf_path)
+                    out_doc = fitz.open()
+                    try:
+                        max_len = max(len(f_doc), len(b_doc))
+                        for idx in range(max_len):
+                            if idx < len(f_doc):
+                                out_doc.insert_pdf(f_doc, from_page=idx, to_page=idx)
+                            if idx < len(b_doc):
+                                out_doc.insert_pdf(b_doc, from_page=idx, to_page=idx)
+                        out_doc.save(duplex_out)
+                    finally:
+                        out_doc.close()
+                        f_doc.close()
+                        b_doc.close()
+                    return duplex_out
+
+                duplex_pdf_path = await loop.run_in_executor(None, _interleave_pdfs)
                 pdf_paths.append(duplex_pdf_path)
 
             meta = {
@@ -440,8 +459,11 @@ async def api_deck_generate(payload: Dict[str, Any] = Body(...)):
 
         _PROGRESS_STATE.update({"percent": 100, "message": "Completado", "done": True})
     except Exception as exc:
-        _PROGRESS_STATE.update({"percent": 0, "message": f"Error: {exc}", "done": True})
-        raise _bad_request(str(exc))
+        import traceback
+        traceback.print_exc()
+        err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        _PROGRESS_STATE.update({"percent": 0, "message": f"Error: {err_msg}", "done": True})
+        raise _bad_request(err_msg)
 
     return {
         "status": "ok",
@@ -558,9 +580,11 @@ def _draw_calibration_sheet(
     marker: str,
     is_back: bool = False,
     paper_size_mm: Optional[Tuple[float, float]] = None,
+    back_offset_mm: Tuple[float, float] = (0.0, 0.0),
+    duplex_flip: bool = True,
 ):
     from PIL import Image, ImageDraw, ImageFont
-    from core.sheets import sheet_geometry
+    from core.sheets import back_offset_px, sheet_geometry
 
     cols, rows, paper_px, card_px, margin_x, margin_y, gap_px = sheet_geometry(
         paper, landscape, dpi, card_spacing, paper_size_mm=paper_size_mm
@@ -575,6 +599,8 @@ def _draw_calibration_sheet(
 
     def mm(v):
         return round(v * dpi / 25.4)
+
+    off_x, off_y = back_offset_px(back_offset_mm, dpi) if is_back else (0, 0)
 
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
@@ -593,7 +619,7 @@ def _draw_calibration_sheet(
         font_sm = ImageFont.load_default(size=font_sm_size)
         font_md = ImageFont.load_default(size=font_md_size)
 
-    # 1. Card grid slots (mirrored horizontally on back for duplex flip)
+    # 1. Card grid slots (mirrored horizontally on back when duplex_flip=True, plus back_offset_mm)
     pitch_x = card_px[0] + gap_px
     pitch_y = card_px[1] + gap_px
     grid_color = (90, 120, 170) if not is_back else (170, 90, 90)
@@ -602,8 +628,8 @@ def _draw_calibration_sheet(
         for c in range(cols):
             xf = margin_x + c * pitch_x
             yf = margin_y + r * pitch_y
-            x = (W - xf - card_px[0]) if is_back else xf
-            y = yf
+            x = ((W - xf - card_px[0]) if (is_back and duplex_flip) else xf) + off_x
+            y = yf + off_y
             d.rectangle([x, y, x + card_px[0], y + card_px[1]], outline=grid_color, width=line_w)
             slot_num = r * cols + c + 1
             d.text((x + mm(2), y + mm(2)), f"#{slot_num}", fill=grid_color, font=font_sm)
@@ -645,8 +671,8 @@ def _draw_calibration_sheet(
         else:
             d.line([border, y, border + mm(1.5), y], fill=(190, 190, 190), width=1)
 
-    # 3. Central Origin (0,0) + Millimeter Rulers + Positive/Negative Axis Indicators
-    cx, cy = W // 2, H // 2
+    # 3. Central Origin (0,0) + Millimeter Rulers (shifted by back_offset on Back so re-printing verifies calibration)
+    cx, cy = W // 2 + off_x, H // 2 + off_y
     axis_color = (30, 30, 30)
     d.line([border, cy, W - border, cy], fill=(140, 140, 140), width=1)
     d.line([cx, border, cx, H - border], fill=(140, 140, 140), width=1)
@@ -661,13 +687,11 @@ def _draw_calibration_sheet(
             continue
         tick_h = mm(3.0) if t_mm % 10 == 0 else (mm(2.0) if t_mm % 5 == 0 else mm(1.0))
         tick_col = axis_color if t_mm % 10 == 0 else (120, 120, 120)
-        # X-axis tick
         tx = cx + mm(t_mm)
         d.line([tx, cy - tick_h, tx, cy + tick_h], fill=tick_col, width=1)
         if t_mm % 10 == 0:
             lbl = f"+{t_mm}" if t_mm > 0 else str(t_mm)
             d.text((tx - mm(2.5), cy + mm(3.5)), lbl, fill=axis_color, font=font_sm)
-        # Y-axis tick
         ty = cy + mm(t_mm)
         d.line([cx - tick_h, ty, cx + tick_h, ty], fill=tick_col, width=1)
         if t_mm % 10 == 0:
@@ -676,13 +700,13 @@ def _draw_calibration_sheet(
 
     # Origin (0,0) marker & label
     if marker == "+":
-        s = mm(2.0)
-        d.line([cx - s, cy, cx + s, cy], fill=(220, 0, 0), width=max(1, mm(0.35)))
-        d.line([cx, cy - s, cx, cy + s], fill=(220, 0, 0), width=max(1, mm(0.35)))
+        s = mm(2.5)
+        d.line([cx - s, cy, cx + s, cy], fill=(220, 0, 0), width=max(2, mm(0.4)))
+        d.line([cx, cy - s, cx, cy + s], fill=(220, 0, 0), width=max(2, mm(0.4)))
     else:
-        s = mm(2.0)
-        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=(220, 0, 0), width=max(1, mm(0.35)))
-    d.text((cx + mm(2.5), cy - mm(5.5)), "(0,0)", fill=(200, 0, 0), font=font_md)
+        s = mm(2.5)
+        d.ellipse([cx - s, cy - s, cx + s, cy + s], outline=(220, 0, 0), width=max(2, mm(0.4)))
+    d.text((cx + mm(3.0), cy - mm(5.5)), "(0,0)", fill=(200, 0, 0), font=font_md)
 
     # Explicit + / - axis direction labels
     d.text((W - border - mm(22), cy - mm(6)), "+X -> (Right)", fill=(200, 0, 0), font=font_md)
@@ -690,8 +714,13 @@ def _draw_calibration_sheet(
     d.text((cx + mm(3), H - border - mm(8)), "+Y v (Down)", fill=(200, 0, 0), font=font_md)
     d.text((cx + mm(3), border + mm(4)), "^ -Y (Up)", fill=(200, 0, 0), font=font_md)
 
-    face_label = "BACK (Print on reverse - Back Offset Shift: +X Right / -X Left, +Y Down / -Y Up)" if is_back else "FRONT (Test Print Calibration Grid + mm Ruler)"
-    d.text((border + mm(4), border + mm(10)), face_label, fill=(30, 30, 30), font=font_md)
+    if is_back:
+        ox_val, oy_val = float(back_offset_mm[0] or 0.0), float(back_offset_mm[1] or 0.0)
+        d.text((border + mm(4), border + mm(9)), f"BACK — Applied Offset: X={ox_val:+.1f} mm, Y={oy_val:+.1f} mm", fill=(180, 30, 30), font=font_md)
+        d.text((border + mm(4), border + mm(13.5)), "1. Hold THIS BACK side facing YOU up to the light (do NOT measure from the Front side).", fill=(30, 30, 30), font=font_sm)
+        d.text((border + mm(4), border + mm(16.8)), "2. Read where the FRONT red '+' lands on THIS BACK ruler -> ADD that exact (X, Y) mm to Back Offset X / Y.", fill=(30, 30, 30), font=font_sm)
+    else:
+        d.text((border + mm(4), border + mm(9)), "FRONT — Print 2-sided at 100% (Actual Size). Flip sheet & read offset from BACK side up to the light.", fill=(30, 30, 30), font=font_md)
     return img
 
 
@@ -703,6 +732,9 @@ async def api_deck_calibration_sheet(
     landscape: bool = False,
     card_spacing: float = 0.0,
     dpi: int = 300,
+    back_offset_x: float = 0.0,
+    back_offset_y: float = 0.0,
+    duplex_flip: bool = True,
 ):
     """Two-page duplex calibration PDF: card grid + millimeter ruler + (0,0) and +/- axis guides."""
     try:
@@ -711,15 +743,22 @@ async def api_deck_calibration_sheet(
         raise HTTPException(status_code=400, detail=str(exc))
     dpi = max(150, min(600, int(dpi or 300)))
     psize = (w_mm, h_mm)
-    front = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "+", is_back=False, paper_size_mm=psize)
-    back = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "o", is_back=True, paper_size_mm=psize)
+    off = (float(back_offset_x or 0.0), float(back_offset_y or 0.0))
+    front = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "+", is_back=False, paper_size_mm=psize, duplex_flip=duplex_flip)
+    back = _draw_calibration_sheet(paper, landscape, float(card_spacing or 0.0), dpi, "o", is_back=True, paper_size_mm=psize, back_offset_mm=off, duplex_flip=duplex_flip)
     buf = io.BytesIO()
-    front.save(buf, format="PDF", resolution=dpi, save_all=True, append_images=[back])
+    front.save(buf, format="PDF", resolution=float(dpi), save_all=True, append_images=[back])
     buf.seek(0)
+    ox_tag = f"{off[0]:+.1f}".replace("+", "p").replace("-", "m")
+    oy_tag = f"{off[1]:+.1f}".replace("+", "p").replace("-", "m")
+    fname = f"duplex-calibration-sheet_x{ox_tag}_y{oy_tag}.pdf" if (off[0] != 0.0 or off[1] != 0.0) else "duplex-calibration-sheet.pdf"
     return Response(
         content=buf.getvalue(),
         media_type="application/pdf",
-        headers={"Content-Disposition": 'attachment; filename="duplex-calibration-sheet.pdf"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -761,6 +800,24 @@ async def api_deck_upload_back(
         raise HTTPException(status_code=400, detail="Back file must be PDF or PNG/JPG image.")
 
     return {"status": "ok", "path": final_pdf, "rel_path": to_project_rel_path(root_dir, final_pdf), "filename": os.path.basename(final_pdf)}
+
+
+@router.get("/builtin-backs")
+async def api_deck_builtin_backs():
+    backs = list_builtin_backs()
+    default_url = next((b["url"] for b in backs if b.get("is_default")), None) or (backs[0]["url"] if backs else "/assets/backs/cards/fronts/1.pdf")
+    return {"backs": backs, "default_url": default_url}
+
+
+@router.get("/builtin-back-thumb/{filename}")
+async def api_deck_builtin_back_thumb(filename: str):
+    clean = os.path.basename((filename or "").strip())
+    if not clean or clean != filename or clean in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid back filename.")
+    target = os.path.join(BACKS_DIR, clean)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="Built-in back not found.")
+    return await api_deck_card_thumb(path=target)
 
 
 @router.get("/project-cards")

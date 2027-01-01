@@ -1,0 +1,977 @@
+{
+  "d7184078dfd9468dae47d19710d6888e": {
+    "project_id": "d7184078dfd9468dae47d19710d6888e",
+    "folder": "",
+    "art_over_top": false,
+    "hide_card_text": true,
+    "_auto_pt_unhide": false,
+    "_manual_pt_show": false,
+    "layout": {
+      "art": {
+        "x": 0,
+        "y": 0,
+        "w": 750,
+        "h": 1050,
+        "scale": 1,
+        "offset_x": 0,
+        "offset_y": 0
+      },
+      "title": {
+        "x": 56,
+        "y": 90,
+        "max_w": 490,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "official_title": {
+        "x": 98,
+        "y": 139,
+        "max_w": 554,
+        "font_size": 20,
+        "color": "#f2f2f2",
+        "italic": true
+      },
+      "mana_cost": {
+        "x": 692,
+        "y": 88,
+        "size": 35
+      },
+      "type_line": {
+        "x": 56,
+        "y": 629,
+        "max_w": 550,
+        "font_size": 31,
+        "color": "#111111"
+      },
+      "set_symbol": {
+        "x": 692,
+        "y": 620,
+        "size": 41
+      },
+      "oracle_box": {
+        "x": 56,
+        "y": 663,
+        "w": 638,
+        "h": 303,
+        "font_size": 30,
+        "color": "#111111"
+      },
+      "pt_text": {
+        "x": 648,
+        "y": 970,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "artist": {
+        "x": 47,
+        "y": 1022,
+        "font_size": 18,
+        "color": "#ffffff"
+      },
+      "adventure_title": {
+        "x": 60,
+        "y": 694,
+        "max_w": 240,
+        "font_size": 28,
+        "color": "#111111"
+      },
+      "adventure_mana_cost": {
+        "x": 362,
+        "y": 692,
+        "size": 26
+      },
+      "adventure_type_line": {
+        "x": 60,
+        "y": 742,
+        "max_w": 290,
+        "font_size": 25,
+        "color": "#ffffff"
+      },
+      "adventure_oracle_box": {
+        "x": 58,
+        "y": 764,
+        "w": 306,
+        "h": 196,
+        "font_size": 26,
+        "color": "#111111"
+      }
+    },
+    "hidden_layers": {
+      "background": true,
+      "pinlines": true,
+      "title_box": true,
+      "type_box": true,
+      "textbox": true,
+      "name_box": true,
+      "nickname_box": true,
+      "crown": true,
+      "border": true,
+      "pt_box": true
+    }
+  },
+  "0e471368dce14570826632c7995f0da5": {
+    "project_id": "0e471368dce14570826632c7995f0da5",
+    "folder": "",
+    "art_over_top": false,
+    "hide_card_text": true,
+    "_auto_pt_unhide": false,
+    "_manual_pt_show": false,
+    "layout": {
+      "art": {
+        "x": 0,
+        "y": 0,
+        "w": 750,
+        "h": 1050,
+        "scale": 1,
+        "offset_x": 0,
+        "offset_y": 0
+      },
+      "title": {
+        "x": 56,
+        "y": 90,
+        "max_w": 490,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "official_title": {
+        "x": 98,
+        "y": 139,
+        "max_w": 554,
+        "font_size": 20,
+        "color": "#f2f2f2",
+        "italic": true
+      },
+      "mana_cost": {
+        "x": 692,
+        "y": 88,
+        "size": 35
+      },
+      "type_line": {
+        "x": 56,
+        "y": 629,
+        "max_w": 550,
+        "font_size": 31,
+        "color": "#111111"
+      },
+      "set_symbol": {
+        "x": 692,
+        "y": 620,
+        "size": 41
+      },
+      "oracle_box": {
+        "x": 56,
+        "y": 663,
+        "w": 638,
+        "h": 303,
+        "font_size": 30,
+        "color": "#111111"
+      },
+      "pt_text": {
+        "x": 648,
+        "y": 970,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "artist": {
+        "x": 47,
+        "y": 1022,
+        "font_size": 18,
+        "color": "#ffffff"
+      },
+      "adventure_title": {
+        "x": 60,
+        "y": 694,
+        "max_w": 240,
+        "font_size": 28,
+        "color": "#111111"
+      },
+      "adventure_mana_cost": {
+        "x": 362,
+        "y": 692,
+        "size": 26
+      },
+      "adventure_type_line": {
+        "x": 60,
+        "y": 742,
+        "max_w": 290,
+        "font_size": 25,
+        "color": "#ffffff"
+      },
+      "adventure_oracle_box": {
+        "x": 58,
+        "y": 764,
+        "w": 306,
+        "h": 196,
+        "font_size": 26,
+        "color": "#111111"
+      }
+    },
+    "hidden_layers": {
+      "background": true,
+      "pinlines": true,
+      "title_box": true,
+      "type_box": true,
+      "textbox": true,
+      "name_box": true,
+      "nickname_box": true,
+      "crown": true,
+      "border": true,
+      "pt_box": true
+    }
+  },
+  "efb6a9ba4a24472e972074f60211510b": {
+    "project_id": "efb6a9ba4a24472e972074f60211510b",
+    "folder": "",
+    "art_over_top": false,
+    "hide_card_text": false,
+    "_auto_pt_unhide": false,
+    "_manual_pt_show": false,
+    "layout": {
+      "art": {
+        "x": 0,
+        "y": 0,
+        "w": 750,
+        "h": 1050,
+        "scale": 1,
+        "offset_x": 0,
+        "offset_y": 0
+      },
+      "title": {
+        "x": 56,
+        "y": 90,
+        "max_w": 490,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "official_title": {
+        "x": 98,
+        "y": 139,
+        "max_w": 554,
+        "font_size": 20,
+        "color": "#f2f2f2",
+        "italic": true
+      },
+      "mana_cost": {
+        "x": 692,
+        "y": 88,
+        "size": 35
+      },
+      "type_line": {
+        "x": 56,
+        "y": 629,
+        "max_w": 550,
+        "font_size": 31,
+        "color": "#111111"
+      },
+      "set_symbol": {
+        "x": 692,
+        "y": 620,
+        "size": 41
+      },
+      "oracle_box": {
+        "x": 56,
+        "y": 663,
+        "w": 638,
+        "h": 303,
+        "font_size": 30,
+        "color": "#111111"
+      },
+      "pt_text": {
+        "x": 648,
+        "y": 970,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "artist": {
+        "x": 47,
+        "y": 1022,
+        "font_size": 18,
+        "color": "#ffffff"
+      },
+      "adventure_title": {
+        "x": 60,
+        "y": 694,
+        "max_w": 240,
+        "font_size": 28,
+        "color": "#111111"
+      },
+      "adventure_mana_cost": {
+        "x": 362,
+        "y": 692,
+        "size": 26
+      },
+      "adventure_type_line": {
+        "x": 60,
+        "y": 742,
+        "max_w": 290,
+        "font_size": 25,
+        "color": "#ffffff"
+      },
+      "adventure_oracle_box": {
+        "x": 58,
+        "y": 764,
+        "w": 306,
+        "h": 196,
+        "font_size": 26,
+        "color": "#111111"
+      }
+    },
+    "hidden_layers": {
+      "background": true,
+      "pinlines": true,
+      "title_box": true,
+      "type_box": true,
+      "textbox": true,
+      "name_box": true,
+      "nickname_box": true,
+      "crown": true,
+      "border": true,
+      "pt_box": true
+    },
+    "frame_components": {},
+    "_original_frame_components": {},
+    "layer_opacities": {},
+    "layer_colors": {},
+    "layer_crops": {},
+    "layer_eraser_masks": {},
+    "duplicated_layers": {},
+    "shapes": [],
+    "layer_order": [
+      "art",
+      "background",
+      "pinlines",
+      "title_box",
+      "nickname_box",
+      "crown",
+      "type_box",
+      "textbox",
+      "border",
+      "name_box",
+      "pt_box"
+    ],
+    "_official_manually_edited": false,
+    "bg_color": "#000000",
+    "faces_ui": {
+      "0": {
+        "bg_color": "#000000",
+        "brightness": 1,
+        "art_over_top": false,
+        "hide_card_text": false,
+        "_auto_pt_unhide": false,
+        "crop_mask": "classic_box",
+        "layer_order": [
+          "art",
+          "background",
+          "pinlines",
+          "title_box",
+          "nickname_box",
+          "crown",
+          "type_box",
+          "textbox",
+          "border",
+          "name_box",
+          "pt_box"
+        ],
+        "hidden_layers": {
+          "background": true,
+          "pinlines": true,
+          "title_box": true,
+          "type_box": true,
+          "textbox": true,
+          "name_box": true,
+          "nickname_box": true,
+          "crown": true,
+          "border": true,
+          "pt_box": true
+        },
+        "layer_opacities": {},
+        "layer_colors": {},
+        "layer_crops": {},
+        "layer_eraser_masks": {},
+        "duplicated_layers": {},
+        "frame_components": {},
+        "layout": {
+          "art": {
+            "x": 0,
+            "y": 0,
+            "w": 750,
+            "h": 1050,
+            "scale": 1,
+            "offset_x": 0,
+            "offset_y": 0
+          },
+          "title": {
+            "x": 56,
+            "y": 90,
+            "max_w": 490,
+            "font_size": 38,
+            "color": "#111111"
+          },
+          "official_title": {
+            "x": 98,
+            "y": 139,
+            "max_w": 554,
+            "font_size": 20,
+            "color": "#f2f2f2",
+            "italic": true
+          },
+          "mana_cost": {
+            "x": 692,
+            "y": 88,
+            "size": 35
+          },
+          "type_line": {
+            "x": 56,
+            "y": 629,
+            "max_w": 550,
+            "font_size": 31,
+            "color": "#111111"
+          },
+          "set_symbol": {
+            "x": 692,
+            "y": 620,
+            "size": 41
+          },
+          "oracle_box": {
+            "x": 56,
+            "y": 663,
+            "w": 638,
+            "h": 303,
+            "font_size": 30,
+            "color": "#111111"
+          },
+          "pt_text": {
+            "x": 648,
+            "y": 970,
+            "font_size": 38,
+            "color": "#111111"
+          },
+          "artist": {
+            "x": 47,
+            "y": 1022,
+            "font_size": 18,
+            "color": "#ffffff"
+          },
+          "adventure_title": {
+            "x": 60,
+            "y": 694,
+            "max_w": 240,
+            "font_size": 28,
+            "color": "#111111"
+          },
+          "adventure_mana_cost": {
+            "x": 362,
+            "y": 692,
+            "size": 26
+          },
+          "adventure_type_line": {
+            "x": 60,
+            "y": 742,
+            "max_w": 290,
+            "font_size": 25,
+            "color": "#ffffff"
+          },
+          "adventure_oracle_box": {
+            "x": 58,
+            "y": 764,
+            "w": 306,
+            "h": 196,
+            "font_size": 26,
+            "color": "#111111"
+          }
+        },
+        "shapes": [],
+        "template": "M15Regular",
+        "_official_manually_edited": false
+      }
+    }
+  },
+  "c3cbd3c767924ae090b03a2cd76854f2": {
+    "project_id": "c3cbd3c767924ae090b03a2cd76854f2",
+    "folder": "",
+    "art_over_top": false,
+    "hide_card_text": true,
+    "_auto_pt_unhide": false,
+    "_manual_pt_show": false,
+    "layout": {
+      "art": {
+        "x": 0,
+        "y": 0,
+        "w": 750,
+        "h": 1050,
+        "scale": 1,
+        "offset_x": 0,
+        "offset_y": 0
+      },
+      "title": {
+        "x": 56,
+        "y": 90,
+        "max_w": 490,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "official_title": {
+        "x": 98,
+        "y": 139,
+        "max_w": 554,
+        "font_size": 20,
+        "color": "#f2f2f2",
+        "italic": true
+      },
+      "mana_cost": {
+        "x": 692,
+        "y": 88,
+        "size": 35
+      },
+      "type_line": {
+        "x": 56,
+        "y": 629,
+        "max_w": 550,
+        "font_size": 31,
+        "color": "#111111"
+      },
+      "set_symbol": {
+        "x": 692,
+        "y": 620,
+        "size": 41
+      },
+      "oracle_box": {
+        "x": 56,
+        "y": 663,
+        "w": 638,
+        "h": 303,
+        "font_size": 30,
+        "color": "#111111"
+      },
+      "pt_text": {
+        "x": 648,
+        "y": 970,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "artist": {
+        "x": 47,
+        "y": 1022,
+        "font_size": 18,
+        "color": "#ffffff"
+      },
+      "adventure_title": {
+        "x": 60,
+        "y": 694,
+        "max_w": 240,
+        "font_size": 28,
+        "color": "#111111"
+      },
+      "adventure_mana_cost": {
+        "x": 362,
+        "y": 692,
+        "size": 26
+      },
+      "adventure_type_line": {
+        "x": 60,
+        "y": 742,
+        "max_w": 290,
+        "font_size": 25,
+        "color": "#ffffff"
+      },
+      "adventure_oracle_box": {
+        "x": 58,
+        "y": 764,
+        "w": 306,
+        "h": 196,
+        "font_size": 26,
+        "color": "#111111"
+      }
+    },
+    "hidden_layers": {
+      "background": true,
+      "pinlines": true,
+      "title_box": true,
+      "type_box": true,
+      "textbox": true,
+      "name_box": true,
+      "nickname_box": true,
+      "crown": true,
+      "border": true,
+      "pt_box": true
+    }
+  },
+  "6f007b4833e147739045687aa0af9f8f": {
+    "project_id": "6f007b4833e147739045687aa0af9f8f",
+    "folder": "",
+    "art_over_top": false,
+    "hide_card_text": true,
+    "_auto_pt_unhide": false,
+    "_manual_pt_show": false,
+    "layout": {
+      "art": {
+        "x": 10,
+        "y": 6,
+        "w": 729.3568010256523,
+        "h": 1038.048633518825,
+        "scale": 1,
+        "offset_x": 0,
+        "offset_y": 0,
+        "stretch": true
+      },
+      "title": {
+        "x": 56,
+        "y": 90,
+        "max_w": 490,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "official_title": {
+        "x": 98,
+        "y": 139,
+        "max_w": 554,
+        "font_size": 20,
+        "color": "#f2f2f2",
+        "italic": true
+      },
+      "mana_cost": {
+        "x": 692,
+        "y": 88,
+        "size": 35
+      },
+      "type_line": {
+        "x": 56,
+        "y": 629,
+        "max_w": 550,
+        "font_size": 31,
+        "color": "#111111"
+      },
+      "set_symbol": {
+        "x": 692,
+        "y": 620,
+        "size": 41
+      },
+      "oracle_box": {
+        "x": 56,
+        "y": 663,
+        "w": 638,
+        "h": 303,
+        "font_size": 30,
+        "color": "#111111"
+      },
+      "pt_text": {
+        "x": 648,
+        "y": 970,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "artist": {
+        "x": 47,
+        "y": 1022,
+        "font_size": 18,
+        "color": "#ffffff"
+      },
+      "adventure_title": {
+        "x": 60,
+        "y": 694,
+        "max_w": 240,
+        "font_size": 28,
+        "color": "#111111"
+      },
+      "adventure_mana_cost": {
+        "x": 362,
+        "y": 692,
+        "size": 26
+      },
+      "adventure_type_line": {
+        "x": 60,
+        "y": 742,
+        "max_w": 290,
+        "font_size": 25,
+        "color": "#ffffff"
+      },
+      "adventure_oracle_box": {
+        "x": 58,
+        "y": 764,
+        "w": 306,
+        "h": 196,
+        "font_size": 26,
+        "color": "#111111"
+      }
+    },
+    "hidden_layers": {
+      "background": true,
+      "pinlines": true,
+      "title_box": true,
+      "type_box": true,
+      "textbox": true,
+      "name_box": true,
+      "nickname_box": true,
+      "crown": true,
+      "border": true,
+      "pt_box": true
+    },
+    "frame_components": {},
+    "_original_frame_components": {},
+    "layer_opacities": {},
+    "layer_colors": {},
+    "layer_crops": {},
+    "layer_eraser_masks": {},
+    "duplicated_layers": {},
+    "shapes": [],
+    "layer_order": [
+      "art",
+      "background",
+      "pinlines",
+      "title_box",
+      "nickname_box",
+      "crown",
+      "type_box",
+      "textbox",
+      "border",
+      "name_box",
+      "pt_box"
+    ],
+    "_official_manually_edited": false,
+    "faces_ui": {
+      "0": {
+        "bg_color": "#111111",
+        "brightness": 1,
+        "art_over_top": false,
+        "hide_card_text": true,
+        "_auto_pt_unhide": false,
+        "crop_mask": "classic_box",
+        "layer_order": [
+          "art",
+          "background",
+          "pinlines",
+          "title_box",
+          "nickname_box",
+          "crown",
+          "type_box",
+          "textbox",
+          "border",
+          "name_box",
+          "pt_box"
+        ],
+        "hidden_layers": {
+          "background": true,
+          "pinlines": true,
+          "title_box": true,
+          "type_box": true,
+          "textbox": true,
+          "name_box": true,
+          "nickname_box": true,
+          "crown": true,
+          "border": true,
+          "pt_box": true
+        },
+        "layer_opacities": {},
+        "layer_colors": {},
+        "layer_crops": {},
+        "layer_eraser_masks": {},
+        "duplicated_layers": {},
+        "frame_components": {},
+        "layout": {
+          "art": {
+            "x": 10,
+            "y": 6,
+            "w": 729.3568010256523,
+            "h": 1038.048633518825,
+            "scale": 1,
+            "offset_x": 0,
+            "offset_y": 0,
+            "stretch": true
+          },
+          "title": {
+            "x": 56,
+            "y": 90,
+            "max_w": 490,
+            "font_size": 38,
+            "color": "#111111"
+          },
+          "official_title": {
+            "x": 98,
+            "y": 139,
+            "max_w": 554,
+            "font_size": 20,
+            "color": "#f2f2f2",
+            "italic": true
+          },
+          "mana_cost": {
+            "x": 692,
+            "y": 88,
+            "size": 35
+          },
+          "type_line": {
+            "x": 56,
+            "y": 629,
+            "max_w": 550,
+            "font_size": 31,
+            "color": "#111111"
+          },
+          "set_symbol": {
+            "x": 692,
+            "y": 620,
+            "size": 41
+          },
+          "oracle_box": {
+            "x": 56,
+            "y": 663,
+            "w": 638,
+            "h": 303,
+            "font_size": 30,
+            "color": "#111111"
+          },
+          "pt_text": {
+            "x": 648,
+            "y": 970,
+            "font_size": 38,
+            "color": "#111111"
+          },
+          "artist": {
+            "x": 47,
+            "y": 1022,
+            "font_size": 18,
+            "color": "#ffffff"
+          },
+          "adventure_title": {
+            "x": 60,
+            "y": 694,
+            "max_w": 240,
+            "font_size": 28,
+            "color": "#111111"
+          },
+          "adventure_mana_cost": {
+            "x": 362,
+            "y": 692,
+            "size": 26
+          },
+          "adventure_type_line": {
+            "x": 60,
+            "y": 742,
+            "max_w": 290,
+            "font_size": 25,
+            "color": "#ffffff"
+          },
+          "adventure_oracle_box": {
+            "x": 58,
+            "y": 764,
+            "w": 306,
+            "h": 196,
+            "font_size": 26,
+            "color": "#111111"
+          }
+        },
+        "shapes": [],
+        "template": "M15Regular",
+        "_official_manually_edited": false
+      }
+    }
+  },
+  "38023115b02f4bf3a9f2861fd18b191d": {
+    "project_id": "38023115b02f4bf3a9f2861fd18b191d",
+    "folder": "",
+    "art_over_top": false,
+    "hide_card_text": true,
+    "_auto_pt_unhide": false,
+    "_manual_pt_show": false,
+    "layout": {
+      "art": {
+        "x": 0,
+        "y": 0,
+        "w": 750,
+        "h": 1050,
+        "scale": 1,
+        "offset_x": 0,
+        "offset_y": 0
+      },
+      "title": {
+        "x": 56,
+        "y": 90,
+        "max_w": 490,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "official_title": {
+        "x": 98,
+        "y": 139,
+        "max_w": 554,
+        "font_size": 20,
+        "color": "#f2f2f2",
+        "italic": true
+      },
+      "mana_cost": {
+        "x": 692,
+        "y": 88,
+        "size": 35
+      },
+      "type_line": {
+        "x": 56,
+        "y": 629,
+        "max_w": 550,
+        "font_size": 31,
+        "color": "#111111"
+      },
+      "set_symbol": {
+        "x": 692,
+        "y": 620,
+        "size": 41
+      },
+      "oracle_box": {
+        "x": 56,
+        "y": 663,
+        "w": 638,
+        "h": 303,
+        "font_size": 30,
+        "color": "#111111"
+      },
+      "pt_text": {
+        "x": 648,
+        "y": 970,
+        "font_size": 38,
+        "color": "#111111"
+      },
+      "artist": {
+        "x": 47,
+        "y": 1022,
+        "font_size": 18,
+        "color": "#ffffff"
+      },
+      "adventure_title": {
+        "x": 60,
+        "y": 694,
+        "max_w": 240,
+        "font_size": 28,
+        "color": "#111111"
+      },
+      "adventure_mana_cost": {
+        "x": 362,
+        "y": 692,
+        "size": 26
+      },
+      "adventure_type_line": {
+        "x": 60,
+        "y": 742,
+        "max_w": 290,
+        "font_size": 25,
+        "color": "#ffffff"
+      },
+      "adventure_oracle_box": {
+        "x": 58,
+        "y": 764,
+        "w": 306,
+        "h": 196,
+        "font_size": 26,
+        "color": "#111111"
+      }
+    },
+    "hidden_layers": {
+      "background": true,
+      "pinlines": true,
+      "title_box": true,
+      "type_box": true,
+      "textbox": true,
+      "name_box": true,
+      "nickname_box": true,
+      "crown": true,
+      "border": true,
+      "pt_box": true
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "version": 3,
+  "project_name": "backs",
+  "root_dir": "D:\\decks\\deckgen\\assets\\backs",
+  "created_at": "2027-01-01T20:18:23.876043+00:00",
+  "updated_at": "2027-01-01T20:52:10.946402+00:00",
+  "card_builder": {
+    "folders": [],
+    "ready_ids": [
+      "d7184078dfd9468dae47d19710d6888e",
+      "0e471368dce14570826632c7995f0da5",
+      "efb6a9ba4a24472e972074f60211510b",
+      "c3cbd3c767924ae090b03a2cd76854f2",
+      "6f007b4833e147739045687aa0af9f8f",
+      "38023115b02f4bf3a9f2861fd18b191d"
+    ],
+    "active_card_id": null,
+    "global_frame_style": "M15Regular",
+    "export_dpi": 1200,
+    "export_format": "pdf",
+    "card_order": [
+      "d7184078dfd9468dae47d19710d6888e",
+      "0e471368dce14570826632c7995f0da5",
+      "efb6a9ba4a24472e972074f60211510b",
+      "c3cbd3c767924ae090b03a2cd76854f2",
+      "6f007b4833e147739045687aa0af9f8f",
+      "38023115b02f4bf3a9f2861fd18b191d"
+    ]
+  },
+  "deck_generator": {
+    "source_folder": "",
+    "paper": "a4",
+    "paper_w_mm": 210,
+    "paper_h_mm": 297,
+    "paper_overrides": {},
+    "custom_papers": {},
+    "landscape": false,
+    "cut": "corners",
+    "cut_faces": "both",
+    "card_spacing": 0,
+    "color": "#ff0000",
+    "thickness": 0.5,
+    "mark_len": 3,
+    "duplex_flip": true,
+    "view_mode": "both",
+    "export_dpi": 300,
+    "card_scales": {},
+    "custom_backs": {},
+    "generic_back": "",
+    "force_generic_back": false,
+    "dfc_backs": false,
+    "back_offsets": {},
+    "bleed_mm": 0,
+    "bleed_visible": true,
+    "bleed_color": "#000000",
+    "gap_visible": true,
+    "gap_color": "#000000",
+    "excluded_cards": [],
+    "extra_cards": []
+  }
+}

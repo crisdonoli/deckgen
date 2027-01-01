@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Deck Generator - DeckGen Studio</title>
   <link rel="stylesheet" href="/static/css/main.css?v=103">
-  <script type="module" src="/static/js/deck_generator.js?v=43"></script>
+  <script type="module" src="/static/js/deck_generator.js?v=47"></script>
 </head>
 <body>
   $navbar
@@ -55,11 +55,11 @@
             <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:5px;">
               <div class="row-between" style="gap:6px;">
                 <span class="dg-field-label" style="margin:0;">Default Back (All Cards)</span>
-                <span id="dg-default-back-label" style="font-size:11px; color:var(--text-muted); max-width:125px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="Current default back applied to cards">default-back.png</span>
+                <span id="dg-default-back-label" style="font-size:11px; color:var(--text-muted); max-width:125px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="Current default back applied to cards">1.pdf</span>
               </div>
               <div class="row" style="gap:6px;">
-                <button type="button" id="dg-default-back-btn" class="btn btn-sm" style="flex:1;" title="Choose or upload a back image/PDF to apply to ALL cards">🃏 Change Default Back</button>
-                <button type="button" id="dg-default-back-reset-btn" class="btn btn-sm" title="Reset all non-DFC cards to default-back.png" style="padding:4px 7px;">↺</button>
+                <button type="button" id="dg-default-back-btn" class="btn btn-sm" style="flex:1;" title="Choose a built-in back from assets/backs/cards/fronts or upload your own for ALL cards">🃏 Change Default Back</button>
+                <button type="button" id="dg-default-back-reset-btn" class="btn btn-sm" title="Reset all non-DFC cards to assets/backs/cards/fronts/1.pdf" style="padding:4px 7px;">↺</button>
               </div>
             </div>
           </div>
@@ -346,7 +346,7 @@
       <div class="modal-body" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto;">
         <div id="dg-back-modal-info" style="font-size:12px; color:var(--text-muted);"></div>
         <div class="row" style="gap:8px; flex-wrap:wrap;">
-          <button type="button" id="dg-back-use-default-btn" class="btn btn-sm">Use Default Back (default_back.png)</button>
+          <button type="button" id="dg-back-use-default-btn" class="btn btn-sm">Use Default Back (1.pdf)</button>
           <button type="button" id="dg-back-restore-dfc-btn" class="btn btn-sm" style="display:none;">Restore Transform / Paired Back</button>
           <button type="button" id="dg-back-upload-btn" class="btn btn-sm btn-primary">Upload Back from PC</button>
           <input type="file" id="dg-back-upload-input" accept=".png,.jpg,.jpeg,.webp,.pdf" hidden>
@@ -355,6 +355,8 @@
             <span>Apply as generic back for all cards</span>
           </label>
         </div>
+        <div style="font-size:12px; font-weight:600; margin-top:4px;">Built-in Backs (assets/backs/cards/fronts)</div>
+        <div id="dg-back-builtin-grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); max-height:210px; overflow-y:auto;"></div>
         <div style="font-size:12px; font-weight:600; margin-top:4px;">Available Project Cards &amp; Backs</div>
         <div id="dg-back-project-grid" class="art-results-grid" style="grid-template-columns:repeat(auto-fill, minmax(115px, 1fr)); max-height:320px; overflow-y:auto;"></div>
       </div>

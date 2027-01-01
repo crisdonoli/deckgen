@@ -275,6 +275,15 @@ function readControlsToConfig() {
   cfg.view_mode = document.getElementById('dg-view-mode').value;
   cfg.duplex_flip = document.getElementById('dg-duplex-flip').checked;
   cfg.dfc_backs = document.getElementById('dg-dfc-backs').checked;
+  const offXEl = document.getElementById('dg-back-offset-x');
+  const offYEl = document.getElementById('dg-back-offset-y');
+  if (offXEl && offYEl) {
+    const ox = clampOffset(offXEl.value);
+    const oy = clampOffset(offYEl.value);
+    const key = backOffsetKey(cfg);
+    if (ox === 0 && oy === 0) delete cfg.back_offsets[key];
+    else cfg.back_offsets[key] = { x: ox, y: oy };
+  }
   return cfg;
 }
 
@@ -316,9 +325,9 @@ function updateDefaultBackLabel(cfg) {
   const lbl = document.getElementById('dg-default-back-label');
   if (!lbl) return;
   const gb = String(cfg?.generic_back || '').trim();
-  const name = gb ? gb.split(/[\/\\]/).pop() : 'default-back.png';
+  const name = gb ? gb.split(/[\/\\]/).pop() : '1.pdf';
   lbl.textContent = name;
-  lbl.title = gb || 'default-back.png (built-in default)';
+  lbl.title = gb || '/assets/backs/cards/fronts/1.pdf (built-in default #1)';
 }
 
 function drawRulerAxis(canvas, lengthPx, lengthMm, orientation, offsetMm = 0) {
@@ -1137,7 +1146,8 @@ async function persist() {
 
   document.getElementById('dg-calibrate-btn')?.addEventListener('click', () => {
     const cfg = readControlsToConfig();
-    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&paper_w_mm=${encodeURIComponent(cfg.paper_w_mm)}&paper_h_mm=${encodeURIComponent(cfg.paper_h_mm)}&landscape=${cfg.landscape ? 'true' : 'false'}&card_spacing=${encodeURIComponent(cfg.card_spacing || 0)}&dpi=300`;
+    const off = currentBackOffset(cfg);
+    const url = `/api/deck/calibration-sheet?paper=${encodeURIComponent(cfg.paper)}&paper_w_mm=${encodeURIComponent(cfg.paper_w_mm)}&paper_h_mm=${encodeURIComponent(cfg.paper_h_mm)}&landscape=${cfg.landscape ? 'true' : 'false'}&card_spacing=${encodeURIComponent(cfg.card_spacing || 0)}&dpi=300&back_offset_x=${encodeURIComponent(off.x)}&back_offset_y=${encodeURIComponent(off.y)}&duplex_flip=${cfg.duplex_flip ? 'true' : 'false'}&t=${Date.now()}`;
     window.open(url, '_blank');
   });
 
@@ -1217,6 +1227,7 @@ async function persist() {
   const backUploadBtn = document.getElementById('dg-back-upload-btn');
   const backUploadInput = document.getElementById('dg-back-upload-input');
   const backApplyAllChk = document.getElementById('dg-back-apply-all');
+  const backBuiltinGrid = document.getElementById('dg-back-builtin-grid');
   const backProjectGrid = document.getElementById('dg-back-project-grid');
 
   async function applySelectedBack(backRef) {
@@ -1235,7 +1246,7 @@ async function persist() {
     await persist();
     await refreshPreviews();
     if (applyAll) {
-      showToast(`Default Back actualizado para todas las cartas: ${cfg.generic_back ? cfg.generic_back.split(/[\/\\]/).pop() : 'default-back.png'}`);
+      showToast(`Default Back actualizado para todas las cartas: ${cfg.generic_back ? cfg.generic_back.split(/[\/\\]/).pop() : '1.pdf'}`);
     }
   }
 
@@ -1254,17 +1265,51 @@ async function persist() {
           : (slot?.back_kind === 'custom' ? 'Custom Back' : 'Default Back')));
     if (backModalInfo) {
       backModalInfo.textContent = isGlobalDefault
-        ? `Current default back: ${cfg.generic_back ? cfg.generic_back.split(/[\/\\]/).pop() : 'default-back.png'} (${kindLabel})`
-        : `Current back: ${slot?.name || 'default_back.png'} (${kindLabel})`;
+        ? `Current default back: ${cfg.generic_back ? cfg.generic_back.split(/[\/\\]/).pop() : '1.pdf'} (${kindLabel})`
+        : `Current back: ${slot?.name || '1.pdf'} (${kindLabel})`;
     }
     if (backRestoreDfcBtn) {
       backRestoreDfcBtn.style.display = (!isGlobalDefault && slot?.has_dfc_back && cfg.custom_backs?.[backKey]) ? 'inline-flex' : 'none';
     }
     if (backApplyAllChk) backApplyAllChk.checked = isGlobalDefault;
+    if (backBuiltinGrid) {
+      backBuiltinGrid.innerHTML = '<div style="font-size:12px; color:var(--text-muted); grid-column:1/-1;">Loading built-in backs...</div>';
+    }
     if (backProjectGrid) {
       backProjectGrid.innerHTML = '<div style="font-size:12px; color:var(--text-muted); grid-column:1/-1;">Loading project cards...</div>';
     }
     backModal?.classList.add('open');
+
+    // Load built-in backs from assets/backs/
+    try {
+      const bResp = await fetch('/api/deck/builtin-backs');
+      const bData = await bResp.json();
+      const builtins = Array.isArray(bData.backs) ? bData.backs : [];
+      if (backBuiltinGrid) {
+        backBuiltinGrid.innerHTML = '';
+        if (!builtins.length) {
+          backBuiltinGrid.innerHTML = '<div style="font-size:12px; color:var(--text-muted); grid-column:1/-1;">No files in assets/backs/.</div>';
+        } else {
+          const curGeneric = String(cfg.generic_back || '').trim() || (bData.default_url || '/assets/backs/cards/fronts/1.pdf');
+          builtins.forEach((b) => {
+            const isSelected = curGeneric === b.url;
+            const tile = document.createElement('div');
+            tile.className = 'art-result-card';
+            tile.style.cssText = `cursor:pointer; ${isSelected ? 'border-color:var(--accent); box-shadow:0 0 0 2px rgba(37,99,235,0.28);' : ''}`;
+            tile.innerHTML = `
+              <img src="${b.thumb_url || b.url}" loading="lazy" alt="${b.name}" style="width:100%; aspect-ratio:5/7; object-fit:cover; border-radius:4px; background:#111;">
+              <div style="font-size:11px; font-weight:600; text-align:center;">Back #${b.name}${b.is_default ? ' (Default)' : ''}</div>
+            `;
+            tile.addEventListener('click', () => applySelectedBack(b.url));
+            backBuiltinGrid.appendChild(tile);
+          });
+        }
+      }
+    } catch {
+      if (backBuiltinGrid) {
+        backBuiltinGrid.innerHTML = '<div style="font-size:12px; color:var(--danger); grid-column:1/-1;">Error loading built-in backs.</div>';
+      }
+    }
 
     try {
       const rootDir = getActiveRootDir();
@@ -1312,7 +1357,7 @@ async function persist() {
     updateDefaultBackLabel(cfg);
     await persist();
     await refreshPreviews();
-    showToast('Default Back restaurado a default-back.png para todas las cartas.');
+    showToast('Default Back restaurado a assets/backs/cards/fronts/1.pdf para todas las cartas.');
   });
   backRestoreDfcBtn?.addEventListener('click', () => applySelectedBack(null));
   backUploadBtn?.addEventListener('click', () => backUploadInput?.click());

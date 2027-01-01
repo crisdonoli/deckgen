@@ -113,9 +113,50 @@ PREVIEW_CACHE_DIR = str(Path(CACHE_ROOT) / "preview_cache")
 SCRYFALL_CACHE_DIR = str(Path(CACHE_ROOT) / "scryfall_cache")
 
 
+BACKS_DIR = str(Path(ASSETS_DIR) / "backs" / "cards" / "fronts")
+_BACK_FILE_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
+
+
+def _natural_sort_key(text: str):
+    import re
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", text)]
+
+
+def list_builtin_backs() -> list[dict]:
+    """List all built-in card backs inside assets/backs/cards/fronts/ sorted naturally."""
+    backs_path = Path(BACKS_DIR)
+    items: list[dict] = []
+    if backs_path.is_dir():
+        files = sorted(
+            [p for p in backs_path.iterdir() if p.is_file() and p.suffix.lower() in _BACK_FILE_EXTS],
+            key=lambda p: _natural_sort_key(p.name),
+        )
+        for p in files:
+            url = f"/assets/backs/cards/fronts/{p.name}"
+            thumb_url = f"/api/deck/builtin-back-thumb/{p.name}" if p.suffix.lower() == ".pdf" else url
+            items.append({
+                "name": p.stem,
+                "filename": p.name,
+                "path": str(p),
+                "url": url,
+                "thumb_url": thumb_url,
+                "is_default": p.stem == "1",
+            })
+    return items
+
+
 def get_default_back_path() -> str | None:
-    """Return the path to assets/default_back.png (or default-back.png) if present."""
+    """Return the path to assets/backs/cards/fronts/1.pdf (default built-in back), falling back to legacy defaults."""
+    backs_path = Path(BACKS_DIR)
+    for ext in _BACK_FILE_EXTS:
+        cand = backs_path / f"1{ext}"
+        if cand.is_file():
+            return str(cand)
+    builtin = list_builtin_backs()
+    if builtin:
+        return builtin[0]["path"]
     for candidate in (
+        Path(ASSETS_DIR) / "backs" / "1.png",
         Path(ASSETS_DIR) / "default_back.png",
         Path(ASSETS_DIR) / "default-back.png",
         Path(FRAMES_DIR) / "cardbacks" / "cardback.png",
