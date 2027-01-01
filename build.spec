@@ -73,12 +73,16 @@ datas += [
 for json_file in sorted((GUI_DIR / "data").glob("*.json")):
     datas.append((str(json_file), "gui/data"))
 
-# Application card assets (frames, fonts, mana/set symbols, default back, scryfall maps)
+# Application card assets (frames, fonts, mana/set symbols, default backs, scryfall maps)
 assets_root = ROOT / "assets"
 for fname in ("default-back.png", "scryfall-map.json", "taxonomy.json"):
     fpath = assets_root / fname
     if fpath.is_file():
         datas.append((str(fpath), "assets"))
+
+backs_fronts = assets_root / "backs" / "cards" / "fronts"
+if backs_fronts.is_dir():
+    datas.append((str(backs_fronts), "assets/backs/cards/fronts"))
 
 resources_root = assets_root / "resources"
 for subdir in ("frames", "_shared"):
